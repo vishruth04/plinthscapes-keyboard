@@ -9,6 +9,7 @@
  *  - land and length units:   "1200 sqft="  -> 111.48 sq.m | 2.75 cents | 0.5 ground
  *                             "2 grounds=" -> 4,800 sq.ft, "5 cents=" -> 2,178 sq.ft, "12 ft=" -> 3.66 m
  *  - dates and time:          "today=" -> 16 Dec 2026 | 16/12/2026 | Wednesday, 16 December 2026
+ *  - the user's saved snippets: "gst=" -> the saved GST number, "addr=" -> the office address
  * The GST helper is only the % sign: nothing adds GST unless the user types it.
  */
 package com.plinthscapes.keyboard.chips
@@ -47,9 +48,11 @@ object SmartChips {
     private val tail = Regex("""[0-9₹.,+\-*/x×÷%() a-zA-Z]+=$""")
 
     /** Chips for the text before the cursor, or an empty list. Never throws. */
-    fun compute(textBeforeCursor: CharSequence?, today: LocalDate = LocalDate.now(), now: LocalTime = LocalTime.now()): List<Chip> {
+    fun compute(textBeforeCursor: CharSequence?, today: LocalDate = LocalDate.now(), now: LocalTime = LocalTime.now(),
+                snippets: Map<String, String> = emptyMap()): List<Chip> {
         if (textBeforeCursor.isNullOrEmpty() || textBeforeCursor.last() != '=') return emptyList()
         val text = textBeforeCursor.toString()
+        snippetChips(text, snippets)?.let { return it }
         val m = tail.find(text.takeLast(60)) ?: return emptyList()
         // take the expression back to the start of the line, a space after a word, or the start of the match
         val raw = m.value.dropLast(1)
@@ -58,6 +61,30 @@ object SmartChips {
         } catch (e: Exception) {
             emptyList()
         }
+    }
+
+    // ---------------- saved snippets ----------------
+    /** "gst=" -> the saved text for "gst" (names are letters/digits, any case), replacing "gst=". */
+    private fun snippetChips(text: String, snippets: Map<String, String>): List<Chip>? {
+        if (snippets.isEmpty()) return null
+        val m = Regex("""(?:^|[^A-Za-z0-9])([A-Za-z0-9]{1,20})=$""").find(text) ?: return null
+        val name = m.groupValues[1]
+        val value = snippets.entries.firstOrNull { it.key.equals(name, ignoreCase = true) }?.value ?: return null
+        return listOf(Chip(value, name.length + 1))
+    }
+
+    /** Parses the snippet settings text: one "name = text" per line; "\\n" in the text becomes a new line. */
+    fun parseSnippets(settingsText: String?): Map<String, String> {
+        if (settingsText.isNullOrBlank()) return emptyMap()
+        val out = LinkedHashMap<String, String>()
+        for (line in settingsText.lines()) {
+            val eq = line.indexOf('=')
+            if (eq <= 0) continue
+            val name = line.substring(0, eq).trim()
+            val value = line.substring(eq + 1).trim().replace("\\n", "\n")
+            if (name.matches(Regex("[A-Za-z0-9]{1,20}")) && value.isNotEmpty()) out[name] = value
+        }
+        return out
     }
 
     // ---------------- dates ----------------

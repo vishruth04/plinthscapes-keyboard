@@ -15,6 +15,7 @@ import helium314.keyboard.latin.settings.SettingsValuesForSuggestion
 object SmartChipSuggestions {
     const val TYPE_SMART_CHIP = "plinthscapes_smart_chip"
     const val PREF_SMART_CHIPS = "plinthscapes_smart_chips"
+    const val PREF_SNIPPETS = "plinthscapes_snippets"
 
     private object ChipSource : Dictionary(TYPE_SMART_CHIP, null) {
         override fun getSuggestions(
@@ -28,12 +29,14 @@ object SmartChipSuggestions {
     @Volatile private var lastChips: Map<String, Chip> = emptyMap()
 
     /** Whether typing [codePoint] can start a chip, so the strip should be refreshed. */
-    @JvmStatic fun isTrigger(codePoint: Int) = codePoint == '='.code && Settings.getValues().mSmartChipsEnabled
+    @JvmStatic fun isTrigger(codePoint: Int) = codePoint == '='.code &&
+            (Settings.getValues().mSmartChipsEnabled || Settings.getValues().mPlinthscapesSnippets.isNotEmpty())
 
     /** Chips for the text before the cursor as strip suggestions, or null when there are none. */
     @JvmStatic fun suggestions(textBeforeCursor: CharSequence?, sequenceNumber: Int): SuggestedWords? {
-        if (!Settings.getValues().mSmartChipsEnabled) return null
-        val chips = SmartChips.compute(textBeforeCursor)
+        val sv = Settings.getValues()
+        val chips = if (sv.mSmartChipsEnabled) SmartChips.compute(textBeforeCursor, snippets = sv.mPlinthscapesSnippets)
+            else SmartChips.compute(textBeforeCursor, snippets = sv.mPlinthscapesSnippets).filter { c -> sv.mPlinthscapesSnippets.containsValue(c.text) }
         if (chips.isEmpty()) return null
         lastChips = chips.associateBy { it.text }
         val infos = ArrayList<SuggestedWordInfo>(chips.size)

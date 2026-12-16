@@ -8,6 +8,7 @@ import com.plinthscapes.keyboard.glide.GlideDecoder
 import com.plinthscapes.keyboard.glide.GlideKey
 import com.plinthscapes.keyboard.glide.GlideWord
 import com.plinthscapes.keyboard.learning.PlinthscapesLearning
+import com.plinthscapes.keyboard.words.WordPack
 import helium314.keyboard.keyboard.Keyboard
 import helium314.keyboard.latin.SuggestedWords.SuggestedWordInfo
 import helium314.keyboard.latin.common.ComposedData
@@ -48,7 +49,9 @@ object GlideTyping {
                 mainDict.forEachWord { w, p -> if (w.length in 2..30 && p > 0) all += GlideWord(w, p) }
                 all.sortByDescending { it.frequency }
                 val seen = HashSet<String>()
-                val top = all.filter { seen.add(it.word) }.take(MAX_WORDS)
+                val top = all.filter { seen.add(it.word.lowercase(locale)) }.take(MAX_WORDS) +
+                    // Plinthscapes construction word pack, swipeable from day one
+                    WordPack.all().filter { seen.add(it.lowercase(locale)) }.map { GlideWord(it, 150) }
                 wordLists[tag] = top
                 Log.i(TAG, "loaded ${top.size} swipe words for $tag")
             } catch (e: Throwable) {
@@ -81,7 +84,7 @@ object GlideTyping {
         }
         val memory = PlinthscapesLearning.memory
         val personal = if (!MemorySuggestions.isActive()) null else
-            personalDecoder?.takeIf { it.first == signature && memory.changeCount - it.second < 25 }?.third ?: run {
+            personalDecoder?.takeIf { it.first == signature && kotlin.math.abs(memory.changeCount - it.second) < 25 }?.third ?: run {
                 val words = memory.knownWords(PlinthscapesLearning.nowSeconds()).map { GlideWord(it.first, it.second) }
                 GlideDecoder(keys, words).also { personalDecoder = Triple(signature, memory.changeCount, it) }
             }

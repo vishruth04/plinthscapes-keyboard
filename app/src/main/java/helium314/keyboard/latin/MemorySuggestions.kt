@@ -7,10 +7,13 @@ package helium314.keyboard.latin
 import com.plinthscapes.keyboard.learning.AppGroup
 import com.plinthscapes.keyboard.learning.PersonalMemory
 import com.plinthscapes.keyboard.learning.PlinthscapesLearning
+import com.plinthscapes.keyboard.tamil.Tanglish
+import com.plinthscapes.keyboard.words.WordPack
 import helium314.keyboard.latin.SuggestedWords.SuggestedWordInfo
 import helium314.keyboard.latin.common.ComposedData
 import helium314.keyboard.latin.dictionary.Dictionary
 import helium314.keyboard.latin.settings.Settings
+import helium314.keyboard.latin.utils.prefs
 import helium314.keyboard.latin.settings.SettingsValuesForSuggestion
 import helium314.keyboard.latin.utils.SuggestionResults
 import java.util.Locale
@@ -55,6 +58,11 @@ object MemorySuggestions {
      * Runs on every keypress, so it only does map look-ups and one pass over the learned words.
      */
     fun apply(results: SuggestionResults, composedData: ComposedData, ngramContext: NgramContext, locale: Locale?) {
+        try {
+            addExtras(results, composedData, ngramContext, locale)
+        } catch (e: Exception) {
+            helium314.keyboard.latin.utils.Log.w("MemorySuggestions", "extras failed", e)
+        }
         if (!isActive()) return
         val memory = PlinthscapesLearning.memory
         val typed = composedData.mTypedWord
@@ -106,6 +114,54 @@ object MemorySuggestions {
         out.forEach { results.add(it) }
     }
 
+    /** Tamil script for Tanglish words the user picked, keyed by the Tamil word, to learn the spelling. */
+    private val offeredTamil = ConcurrentHashMap<String, String>()
+
+    /**
+     * Construction word pack completions and the Tamil-script version of a Tanglish word.
+     * These never replace what was typed on space: their scores stay below the best suggestion, and the
+     * Tamil word shares no letters with the typed word, so autocorrect's edit-distance check rejects it.
+     */
+    private fun addExtras(results: SuggestionResults, composedData: ComposedData, ngramContext: NgramContext, locale: Locale?) {
+        if (composedData.mIsBatchMode) return
+        val typed = composedData.mTypedWord
+        if (typed.length < 2) return
+        val prevContext = ngramContext.extractPrevWordsContext()
+        val source = dictionaryFor(locale)
+        val present = results.mapTo(HashSet()) { PersonalMemory.keyOf(it.mWord) }
+        val best = results.maxOfOrNull { it.mScore } ?: 0
+        val base = if (best > 0) best else DEFAULT_COMPLETION_SCORE
+        // construction words
+        val typedKey = PersonalMemory.keyOf(typed)
+        for (w in WordPack.completions(typed, 2)) {
+            val key = PersonalMemory.keyOf(w)
+            if (key in present) continue
+            present += key
+            val exact = key == typedKey
+            val kind = if (exact) SuggestedWordInfo.KIND_CORRECTION or SuggestedWordInfo.KIND_FLAG_EXACT_MATCH else SuggestedWordInfo.KIND_COMPLETION
+            results.add(SuggestedWordInfo(w, prevContext, if (exact) base + 1 else (base * 0.9).toInt(), kind, source,
+                SuggestedWordInfo.NOT_AN_INDEX, SuggestedWordInfo.NOT_A_CONFIDENCE))
+        }
+        // Tamil script for Tanglish: only when the typed word is not a normal dictionary word
+        if (Settings.getValues().mTanglishTamilEnabled && typed.length >= 3 && Tanglish.looksLikeTanglish(typed)
+                && results.none { it.mWord.equals(typed, ignoreCase = true) } && !WordPack.contains(typed)) {
+            val tamil = Tanglish.toTamil(typed) ?: return
+            offeredTamil[tamil] = typed.lowercase(Locale.ROOT)
+            if (offeredTamil.size > 200) offeredTamil.clear()
+            val score = if (best > 0) (best * 0.97).toInt().coerceAtLeast(1) else DEFAULT_COMPLETION_SCORE
+            results.add(SuggestedWordInfo(tamil, prevContext, score, SuggestedWordInfo.KIND_COMPLETION, source,
+                SuggestedWordInfo.NOT_AN_INDEX, SuggestedWordInfo.NOT_A_CONFIDENCE))
+        }
+    }
+
+    /** Remember which Tamil word the user wants for a Tanglish spelling (saved in the keyboard settings). */
+    private fun learnTamil(word: String) {
+        val tanglish = offeredTamil[word] ?: return
+        if (Tanglish.learned[tanglish] == word) return
+        Tanglish.learned[tanglish] = word
+        TamilStore.save()
+    }
+
     private fun adjust(score: Int, m: Double): Int {
         val v = if (score >= 0) score * m else score / m.coerceAtLeast(0.05)
         return v.coerceIn(Int.MIN_VALUE.toDouble() + 1, SuggestedWordInfo.MAX_SCORE.toDouble() - 1).toInt()
@@ -132,6 +188,7 @@ object MemorySuggestions {
     }
 
     fun onSuggestionPicked(word: String) {
+        if (word.isNotEmpty() && !Settings.getValues().mIncognitoModeEnabled) learnTamil(word)
         if (!canLearn() || word.isEmpty()) return
         PlinthscapesLearning.memory.onPicked(word, PlinthscapesLearning.nowSeconds())
         PlinthscapesLearning.scheduleSave()
@@ -147,5 +204,33 @@ object MemorySuggestions {
         if (!canLearn()) return
         PlinthscapesLearning.memory.onWordDeleted(word, PlinthscapesLearning.nowSeconds())
         PlinthscapesLearning.scheduleSave()
+    }
+}
+
+/** Keeps the user's Tanglish -> Tamil choices in the keyboard's private settings. */
+object TamilStore {
+    const val PREF_TANGLISH_TAMIL = "plinthscapes_tanglish_tamil"
+    private const val PREF_LEARNED = "plinthscapes_tamil_learned"
+    @Volatile private var loaded = false
+    @Volatile private var appContext: android.content.Context? = null
+
+    fun load(context: android.content.Context) {
+        if (appContext == null) appContext = context.applicationContext ?: context
+        if (loaded) return
+        val app = appContext ?: return
+        try {
+            app.prefs().getString(PREF_LEARNED, "")!!.lines().forEach { line ->
+                val i = line.indexOf('\t'); if (i > 0) Tanglish.learned[line.substring(0, i)] = line.substring(i + 1)
+            }
+            loaded = true
+        } catch (e: Exception) { /* settings not readable before the first unlock */ }
+    }
+
+    fun save() {
+        val app = appContext ?: return
+        try {
+            val text = Tanglish.learned.entries.take(2000).joinToString("\n") { "${it.key}\t${it.value}" }
+            app.prefs().edit().putString(PREF_LEARNED, text).apply()
+        } catch (e: Exception) { }
     }
 }

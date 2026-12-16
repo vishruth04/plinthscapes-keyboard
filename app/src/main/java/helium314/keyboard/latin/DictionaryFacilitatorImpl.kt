@@ -137,6 +137,7 @@ class DictionaryFacilitatorImpl : DictionaryFacilitator {
         listener: DictionaryInitializationListener?
     ) {
         com.plinthscapes.keyboard.learning.PlinthscapesLearning.ensureLoaded(context) // Plinthscapes
+        TamilStore.load(context) // Plinthscapes
         Log.i(TAG, "resetDictionaries, force reloading main dictionary: $forceReloadMainDictionary")
 
         val locales = getUsedLocales(newLocale, context)

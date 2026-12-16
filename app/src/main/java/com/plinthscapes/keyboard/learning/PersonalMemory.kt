@@ -201,6 +201,10 @@ class PersonalMemory(
         changeCount++
     }
 
+    /** Marks the memory as changed so it is saved (e.g. after a restore). */
+    @Synchronized
+    fun markChanged() { changeCount++ }
+
     @Synchronized
     fun clear() {
         words.clear(); sequences.clear(); followTotals.clear(); corrections.clear(); recent.clear()

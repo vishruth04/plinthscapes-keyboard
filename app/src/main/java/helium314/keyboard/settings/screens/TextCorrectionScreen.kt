@@ -20,6 +20,15 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.tooling.preview.Preview
 import com.plinthscapes.keyboard.learning.PlinthscapesLearning
 import helium314.keyboard.latin.SmartChipSuggestions
+import helium314.keyboard.latin.TamilStore
+import com.plinthscapes.keyboard.learning.PlinthscapesBackup
+import com.plinthscapes.keyboard.tamil.Tanglish
+import helium314.keyboard.settings.dialogs.ThreeButtonAlertDialog
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -105,6 +114,12 @@ fun TextCorrectionScreen(
         if (prefs.getBoolean(Settings.PREF_KEY_USE_PERSONALIZED_DICTS, Defaults.PREF_KEY_USE_PERSONALIZED_DICTS))
             PREF_CLEAR_PLINTHSCAPES_MEMORY else null,
         SmartChipSuggestions.PREF_SMART_CHIPS,
+        SmartChipSuggestions.PREF_SNIPPETS,
+        TamilStore.PREF_TANGLISH_TAMIL,
+        if (prefs.getBoolean(Settings.PREF_KEY_USE_PERSONALIZED_DICTS, Defaults.PREF_KEY_USE_PERSONALIZED_DICTS))
+            PREF_PLINTHSCAPES_BACKUP else null,
+        if (prefs.getBoolean(Settings.PREF_KEY_USE_PERSONALIZED_DICTS, Defaults.PREF_KEY_USE_PERSONALIZED_DICTS))
+            PREF_PLINTHSCAPES_RESTORE else null,
         Settings.PREF_BIGRAM_PREDICTIONS,
         Settings.PREF_SUGGEST_PUNCTUATION,
         if (prefs.getBoolean(Settings.PREF_SUGGEST_PUNCTUATION, Defaults.PREF_SUGGEST_PUNCTUATION))
@@ -252,6 +267,20 @@ fun createCorrectionSettings(context: Context) = listOf(
     Setting(context, SmartChipSuggestions.PREF_SMART_CHIPS, R.string.plinthscapes_smart_chips, R.string.plinthscapes_smart_chips_summary) {
         SwitchPreference(it, true)
     },
+    Setting(context, SmartChipSuggestions.PREF_SNIPPETS, R.string.plinthscapes_snippets, R.string.plinthscapes_snippets_summary) { setting ->
+        var show by rememberSaveable { mutableStateOf(false) }
+        Preference(name = setting.title, description = setting.description, onClick = { show = true })
+        if (show) SnippetsDialog(onDismiss = { show = false })
+    },
+    Setting(context, TamilStore.PREF_TANGLISH_TAMIL, R.string.plinthscapes_tamil, R.string.plinthscapes_tamil_summary) {
+        SwitchPreference(it, true)
+    },
+    Setting(context, PREF_PLINTHSCAPES_BACKUP, R.string.plinthscapes_backup, R.string.plinthscapes_backup_summary) { setting ->
+        BackupPreference(setting)
+    },
+    Setting(context, PREF_PLINTHSCAPES_RESTORE, R.string.plinthscapes_restore, R.string.plinthscapes_restore_summary) { setting ->
+        RestorePreference(setting)
+    },
     Setting(context, PREF_CLEAR_PLINTHSCAPES_MEMORY, R.string.plinthscapes_memory_clear) { setting ->
         var showConfirmDialog by rememberSaveable { mutableStateOf(false) }
         var words by remember { mutableStateOf(PlinthscapesLearning.memory.wordCount) }
@@ -356,6 +385,109 @@ private fun PreferencePreview() {
 
 private const val PREF_CLEAR_PLINTHSCAPES_MEMORY = "plinthscapes_memory_clear"
 private const val PREF_PLINTHSCAPES_MY_TYPING = "plinthscapes_my_typing"
+private const val PREF_PLINTHSCAPES_BACKUP = "plinthscapes_backup"
+private const val PREF_PLINTHSCAPES_RESTORE = "plinthscapes_restore"
+private const val TAMIL_SECTION = "\n\u0000TAMIL\n"
+
+/** Saved snippets: one "name = text" per line; typing name= shows the text. */
+@Composable
+private fun SnippetsDialog(onDismiss: () -> Unit) {
+    val ctx = LocalContext.current
+    var text by remember { mutableStateOf(ctx.prefs().getString(SmartChipSuggestions.PREF_SNIPPETS, "") ?: "") }
+    ThreeButtonAlertDialog(
+        onDismissRequest = onDismiss,
+        onConfirmed = { ctx.prefs().edit { putString(SmartChipSuggestions.PREF_SNIPPETS, text.trim()) } },
+        title = { Text(stringResource(R.string.plinthscapes_snippets)) },
+        content = {
+            Column {
+                Text(stringResource(R.string.plinthscapes_snippets_help), style = MaterialTheme.typography.bodySmall)
+                OutlinedTextField(value = text, onValueChange = { text = it }, minLines = 5, maxLines = 12,
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
+            }
+        },
+        confirmButtonText = stringResource(R.string.plinthscapes_save),
+    )
+}
+
+@Composable
+private fun PasswordDialog(titleRes: Int, onDismiss: () -> Unit, onPassword: (CharArray) -> Unit) {
+    var pw by remember { mutableStateOf("") }
+    ThreeButtonAlertDialog(
+        onDismissRequest = onDismiss,
+        onConfirmed = { onPassword(pw.toCharArray()) },
+        checkOk = { pw.length >= PlinthscapesBackup.MIN_PASSWORD },
+        title = { Text(stringResource(titleRes)) },
+        content = {
+            Column {
+                Text(stringResource(R.string.plinthscapes_password_help), style = MaterialTheme.typography.bodySmall)
+                OutlinedTextField(value = pw, onValueChange = { pw = it }, singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
+            }
+        },
+    )
+}
+
+private fun toast(ctx: Context, res: Int) = android.widget.Toast.makeText(ctx, res, android.widget.Toast.LENGTH_LONG).show()
+
+@Composable
+private fun BackupPreference(setting: Setting) {
+    val ctx = LocalContext.current
+    var askPassword by rememberSaveable { mutableStateOf(false) }
+    var password by remember { mutableStateOf<CharArray?>(null) }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+        val pw = password ?: return@rememberLauncherForActivityResult
+        password = null
+        if (uri == null) return@rememberLauncherForActivityResult
+        try {
+            val snippets = (ctx.prefs().getString(SmartChipSuggestions.PREF_SNIPPETS, "") ?: "") + TAMIL_SECTION +
+                Tanglish.learned.entries.joinToString("\n") { "${it.key}\t${it.value}" }
+            ctx.contentResolver.openOutputStream(uri)!!.use { PlinthscapesBackup.write(PlinthscapesLearning.memory, snippets, pw, it) }
+            toast(ctx, R.string.plinthscapes_backup_done)
+        } catch (e: Exception) {
+            Log.w("PlinthscapesBackup", "backup failed", e)
+            toast(ctx, R.string.plinthscapes_backup_failed)
+        } finally { pw.fill(' ') }
+    }
+    Preference(name = setting.title, description = setting.description, onClick = {
+        if (!PlinthscapesLearning.isReady) toast(ctx, R.string.plinthscapes_memory_not_ready) else askPassword = true
+    })
+    if (askPassword) PasswordDialog(R.string.plinthscapes_backup, onDismiss = { askPassword = false }) { pw ->
+        password = pw
+        launcher.launch("plinthscapes-keyboard-backup-${java.time.LocalDate.now()}.pskb")
+    }
+}
+
+@Composable
+private fun RestorePreference(setting: Setting) {
+    val ctx = LocalContext.current
+    var file by remember { mutableStateOf<android.net.Uri?>(null) }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> file = uri }
+    Preference(name = setting.title, description = setting.description, onClick = {
+        if (!PlinthscapesLearning.isReady) toast(ctx, R.string.plinthscapes_memory_not_ready) else launcher.launch(arrayOf("*/*"))
+    })
+    val uri = file
+    if (uri != null) PasswordDialog(R.string.plinthscapes_restore, onDismiss = { file = null }) { pw ->
+        file = null
+        try {
+            val all = ctx.contentResolver.openInputStream(uri)!!.use { PlinthscapesBackup.read(it, pw, PlinthscapesLearning.memory) }
+            val snippets = all.substringBefore(TAMIL_SECTION)
+            all.substringAfter(TAMIL_SECTION, "").lines().forEach { line ->
+                val i = line.indexOf('\t'); if (i > 0) Tanglish.learned[line.substring(0, i)] = line.substring(i + 1)
+            }
+            TamilStore.save()
+            if (snippets.isNotBlank()) ctx.prefs().edit { putString(SmartChipSuggestions.PREF_SNIPPETS, snippets) }
+            PlinthscapesLearning.forceSave()
+            toast(ctx, R.string.plinthscapes_restore_done)
+        } catch (e: PlinthscapesBackup.WrongPassword) {
+            toast(ctx, R.string.plinthscapes_restore_wrong_password)
+        } catch (e: Exception) {
+            Log.w("PlinthscapesBackup", "restore failed", e)
+            toast(ctx, R.string.plinthscapes_restore_failed)
+        } finally { pw.fill(' ') }
+    }
+}
 
 /** "My typing": the words the keyboard has learned, most used first, each with a button to forget it. */
 @Composable

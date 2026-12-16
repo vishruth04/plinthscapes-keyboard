@@ -39,6 +39,12 @@ navy/cyan launcher icon, minSdk 23. Package names inside the code stay `helium31
 - **My typing** (Settings > Text correction): learned words with a Forget button each.
 - Number row on by default.
 
+## Added in version 0.3.0 (16 Dec 2026)
+- **Construction word pack** (`com/plinthscapes/keyboard/words/WordPack.kt`), used by `MemorySuggestions.addExtras` and swipe.
+- **Saved snippets**: `name = text` lines in Text correction > Saved snippets; `name=` offers the text (SmartChips).
+- **Backup / restore** (`learning/PlinthscapesBackup.kt`): password-locked `.pskb` file with memory, snippets and Tamil picks.
+- **Tanglish to Tamil** (`tamil/Tanglish.kt`, `TamilStore` in `MemorySuggestions.kt`): Tamil script offered for non-English words; picks remembered.
+
 ## Build
 
 - Unit tests: `./gradlew :app:testDebugUnitTest --tests 'com.plinthscapes.*'`

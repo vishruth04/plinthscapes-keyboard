@@ -79,6 +79,14 @@ object PlinthscapesLearning {
         }
     }
 
+    /** Save now whatever the memory holds (after a restore). */
+    fun forceSave() {
+        if (!loaded) return
+        io.execute {
+            try { store?.save(memory); savedChangeCount = memory.changeCount } catch (e: Exception) { Log.w(TAG, "could not save memory", e) }
+        }
+    }
+
     /** Forget everything learned, on the phone and in the saved file. */
     fun clearAll(context: Context) {
         memory.clear()

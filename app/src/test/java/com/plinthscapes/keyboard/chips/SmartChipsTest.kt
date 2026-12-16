@@ -76,4 +76,13 @@ class SmartChipsTest {
         assertEquals("17 Dec 2026", texts("tomorrow=").first())
         assertEquals(listOf("10:05 PM", "22:05"), texts("now="))
     }
+
+    @Test fun snippets() {
+        val sn = SmartChips.parseSnippets("gst = 33ABCDE1234F1Z5\naddr = Plinthscapes\\nChennai\nbad line\n= nothing")
+        assertEquals(2, sn.size)
+        val c = SmartChips.compute("Our GST is gst=", day, time, sn)
+        assertEquals(listOf(Chip("33ABCDE1234F1Z5", 4)), c)
+        assertEquals("Plinthscapes\nChennai", SmartChips.compute("ADDR=", day, time, sn).first().text)
+        assertEquals("15,000", SmartChips.compute("1250*12=", day, time, sn).first().text) // calculator still works
+    }
 }
