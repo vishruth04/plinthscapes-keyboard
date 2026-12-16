@@ -97,6 +97,7 @@ class DictionaryFacilitatorImpl : DictionaryFacilitator {
     }
 
     override fun onFinishInput() {
+        com.plinthscapes.keyboard.learning.PlinthscapesLearning.flush() // Plinthscapes: save the memory when typing ends
         for (dictGroup in dictionaryGroups) {
             DictionaryFacilitator.ALL_DICTIONARY_TYPES.forEach { dictGroup.getDict(it)?.onFinishInput() }
         }
@@ -135,6 +136,7 @@ class DictionaryFacilitatorImpl : DictionaryFacilitator {
         dictNamePrefix: String,
         listener: DictionaryInitializationListener?
     ) {
+        com.plinthscapes.keyboard.learning.PlinthscapesLearning.ensureLoaded(context) // Plinthscapes
         Log.i(TAG, "resetDictionaries, force reloading main dictionary: $forceReloadMainDictionary")
 
         val locales = getUsedLocales(newLocale, context)
@@ -314,6 +316,9 @@ class DictionaryFacilitatorImpl : DictionaryFacilitator {
             addToPersonalDictionaryIfInvalidButInHistory(suggestion)
         }
 
+        // Plinthscapes: learn the committed words into the personal memory too
+        MemorySuggestions.onWordsCommitted(words, ngramContext, wasAutoCapitalized)
+
         var ngramContextForCurrentWord = ngramContext
         val preferredGroup = currentlyPreferredDictionaryGroup
         for (i in words.indices) {
@@ -472,6 +477,8 @@ class DictionaryFacilitatorImpl : DictionaryFacilitator {
     override fun unlearnFromUserHistory(word: String, ngramContext: NgramContext,
                     timeStampInSeconds: Long, event: DictionaryFacilitator.UnlearnEvent) {
         // TODO: Decide whether or not to remove the word on BACKSPACE.
+        if (event == DictionaryFacilitator.UnlearnEvent.BACKSPACE)
+            MemorySuggestions.onWordDeleted(word) // Plinthscapes: undo what was just learned from a deleted word
         if (event != DictionaryFacilitator.UnlearnEvent.BACKSPACE) {
             currentlyPreferredDictionaryGroup.getSubDict(Dictionary.TYPE_USER_HISTORY)?.removeUnigramEntryDynamically(word)
         }
@@ -510,6 +517,9 @@ class DictionaryFacilitatorImpl : DictionaryFacilitator {
             suggestionResults.addAll(it)
             suggestionResults.mRawSuggestions?.addAll(it)
         }
+
+        // Plinthscapes: re-rank with the personal memory and add learned words
+        MemorySuggestions.apply(suggestionResults, composedData, ngramContext, dictionaryGroups[0].locale)
 
         includeAtLeastTwoWordSuggestions(suggestionResults, suggestionsArray, composedData.mTypedWord)
 

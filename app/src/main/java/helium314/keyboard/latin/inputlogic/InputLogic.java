@@ -40,6 +40,7 @@ import helium314.keyboard.latin.DictionaryFacilitator;
 import helium314.keyboard.latin.dictionary.DictionaryFactory;
 import helium314.keyboard.latin.LastComposedWord;
 import helium314.keyboard.latin.LatinIME;
+import helium314.keyboard.latin.MemorySuggestions;
 import helium314.keyboard.latin.NgramContext;
 import helium314.keyboard.latin.RichInputConnection;
 import helium314.keyboard.latin.SingleDictionaryFacilitator;
@@ -1968,6 +1969,9 @@ public final class InputLogic {
         }
         mConnection.deleteTextBeforeCursor(deleteLength);
         if (!TextUtils.isEmpty(committedWord)) {
+            // Plinthscapes: the user undid an autocorrection; remember that they wanted what they typed
+            if (!inputTransaction.getSettingsValues().mIncognitoModeEnabled && !TextUtils.isEmpty(originallyTypedWord))
+                MemorySuggestions.INSTANCE.onCorrectionUndone(originallyTypedWord.toString(), committedWordString);
             unlearnWord(committedWordString, inputTransaction.getSettingsValues(), DictionaryFacilitator.UnlearnEvent.REVERT);
         }
         final String stringToCommit = originallyTypedWord +

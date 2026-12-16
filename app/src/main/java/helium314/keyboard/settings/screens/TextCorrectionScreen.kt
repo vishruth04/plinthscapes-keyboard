@@ -18,6 +18,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.tooling.preview.Preview
+import com.plinthscapes.keyboard.learning.PlinthscapesLearning
 import helium314.keyboard.keyboard.KeyboardSwitcher
 import helium314.keyboard.latin.R
 import helium314.keyboard.latin.permissions.PermissionsUtil
@@ -85,6 +86,10 @@ fun TextCorrectionScreen(
         if (suggestionsEnabled || autocorrectEnabled) Settings.PREF_SUGGEST_EMOJIS else null,
         if (suggestionsEnabled || autocorrectEnabled) Settings.PREF_INLINE_EMOJI_SEARCH else null,
         Settings.PREF_KEY_USE_PERSONALIZED_DICTS,
+        if (prefs.getBoolean(Settings.PREF_KEY_USE_PERSONALIZED_DICTS, Defaults.PREF_KEY_USE_PERSONALIZED_DICTS))
+            PlinthscapesLearning.PREF_ENABLED else null,
+        if (prefs.getBoolean(Settings.PREF_KEY_USE_PERSONALIZED_DICTS, Defaults.PREF_KEY_USE_PERSONALIZED_DICTS))
+            PREF_CLEAR_PLINTHSCAPES_MEMORY else null,
         Settings.PREF_BIGRAM_PREDICTIONS,
         Settings.PREF_SUGGEST_PUNCTUATION,
         if (prefs.getBoolean(Settings.PREF_SUGGEST_PUNCTUATION, Defaults.PREF_SUGGEST_PUNCTUATION))
@@ -219,6 +224,33 @@ fun createCorrectionSettings(context: Context) = listOf(
         }
 
     },
+    Setting(context, PlinthscapesLearning.PREF_ENABLED,
+        R.string.plinthscapes_memory, R.string.plinthscapes_memory_summary
+    ) {
+        SwitchPreference(it, PlinthscapesLearning.DEFAULT_ENABLED)
+    },
+    Setting(context, PREF_CLEAR_PLINTHSCAPES_MEMORY, R.string.plinthscapes_memory_clear) { setting ->
+        var showConfirmDialog by rememberSaveable { mutableStateOf(false) }
+        var words by remember { mutableStateOf(PlinthscapesLearning.memory.wordCount) }
+        var phrases by remember { mutableStateOf(PlinthscapesLearning.memory.sequenceCount) }
+        val ctx = LocalContext.current
+        Preference(
+            name = setting.title,
+            description = stringResource(R.string.plinthscapes_memory_clear_summary, words, phrases),
+            onClick = { showConfirmDialog = true }
+        )
+        if (showConfirmDialog) {
+            ConfirmationDialog(
+                onDismissRequest = { showConfirmDialog = false },
+                onConfirmed = {
+                    PlinthscapesLearning.clearAll(ctx)
+                    words = 0
+                    phrases = 0
+                },
+                content = { Text(stringResource(R.string.plinthscapes_memory_clear_message)) }
+            )
+        }
+    },
     Setting(context, Settings.PREF_BIGRAM_PREDICTIONS,
         R.string.bigram_prediction, R.string.bigram_prediction_summary
     ) {
@@ -298,3 +330,5 @@ private fun PreferencePreview() {
         }
     }
 }
+
+private const val PREF_CLEAR_PLINTHSCAPES_MEMORY = "plinthscapes_memory_clear"
