@@ -331,6 +331,7 @@ public final class InputLogic {
                 BackgroundGatheringCache.INSTANCE.onPickSuggestion(suggestionInfo, mWordComposer.getTypedWord());
         }
 
+        MemorySuggestions.notePick(suggestion); // Plinthscapes typing journal
         Event event = Event.createSuggestionPickedEvent(suggestionInfo);
         InputTransaction inputTransaction = new InputTransaction(settingsValues, event,
             SystemClock.uptimeMillis(), mSpaceState, keyboardCapsMode);

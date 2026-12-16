@@ -20,9 +20,10 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.tooling.preview.Preview
 import com.plinthscapes.keyboard.learning.PlinthscapesLearning
 import helium314.keyboard.latin.SmartChipSuggestions
-import helium314.keyboard.latin.TamilStore
 import com.plinthscapes.keyboard.learning.PlinthscapesBackup
-import com.plinthscapes.keyboard.tamil.Tanglish
+import com.plinthscapes.keyboard.learning.NightlyBackup
+import com.plinthscapes.keyboard.learning.NightlyLog
+import com.plinthscapes.keyboard.learning.JournalStore
 import helium314.keyboard.settings.dialogs.ThreeButtonAlertDialog
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.text.KeyboardOptions
@@ -115,7 +116,10 @@ fun TextCorrectionScreen(
             PREF_CLEAR_PLINTHSCAPES_MEMORY else null,
         SmartChipSuggestions.PREF_SMART_CHIPS,
         SmartChipSuggestions.PREF_SNIPPETS,
-        TamilStore.PREF_TANGLISH_TAMIL,
+        if (prefs.getBoolean(Settings.PREF_KEY_USE_PERSONALIZED_DICTS, Defaults.PREF_KEY_USE_PERSONALIZED_DICTS))
+            PlinthscapesLearning.PREF_JOURNAL_PAUSED else null,
+        if (prefs.getBoolean(Settings.PREF_KEY_USE_PERSONALIZED_DICTS, Defaults.PREF_KEY_USE_PERSONALIZED_DICTS))
+            NightlyBackup.PREF_FOLDER else null,
         if (prefs.getBoolean(Settings.PREF_KEY_USE_PERSONALIZED_DICTS, Defaults.PREF_KEY_USE_PERSONALIZED_DICTS))
             PREF_PLINTHSCAPES_BACKUP else null,
         if (prefs.getBoolean(Settings.PREF_KEY_USE_PERSONALIZED_DICTS, Defaults.PREF_KEY_USE_PERSONALIZED_DICTS))
@@ -272,8 +276,11 @@ fun createCorrectionSettings(context: Context) = listOf(
         Preference(name = setting.title, description = setting.description, onClick = { show = true })
         if (show) SnippetsDialog(onDismiss = { show = false })
     },
-    Setting(context, TamilStore.PREF_TANGLISH_TAMIL, R.string.plinthscapes_tamil, R.string.plinthscapes_tamil_summary) {
-        SwitchPreference(it, true)
+    Setting(context, PlinthscapesLearning.PREF_JOURNAL_PAUSED, R.string.plinthscapes_journal_paused, R.string.plinthscapes_journal_paused_summary) {
+        SwitchPreference(it, false)
+    },
+    Setting(context, NightlyBackup.PREF_FOLDER, R.string.plinthscapes_nightly_backup) { setting ->
+        NightlyBackupPreference(setting)
     },
     Setting(context, PREF_PLINTHSCAPES_BACKUP, R.string.plinthscapes_backup, R.string.plinthscapes_backup_summary) { setting ->
         BackupPreference(setting)
@@ -387,6 +394,83 @@ private const val PREF_CLEAR_PLINTHSCAPES_MEMORY = "plinthscapes_memory_clear"
 private const val PREF_PLINTHSCAPES_MY_TYPING = "plinthscapes_my_typing"
 private const val PREF_PLINTHSCAPES_BACKUP = "plinthscapes_backup"
 private const val PREF_PLINTHSCAPES_RESTORE = "plinthscapes_restore"
+@Composable
+private fun HowItsDoing() {
+    val ctx = LocalContext.current
+    fun pct(v: Double) = if (v.isNaN()) "–" else "${Math.round(v * 100)}%"
+    Column(Modifier.padding(bottom = 12.dp)) {
+        Text(stringResource(R.string.plinthscapes_how_its_doing), style = MaterialTheme.typography.titleSmall)
+        Text(stringResource(R.string.plinthscapes_how_header), style = MaterialTheme.typography.bodySmall)
+        PlinthscapesLearning.stats.latest(6).forEach { w ->
+            Text("${w.weekStart} · ${pct(w.keystrokesSaved)} · ${pct(w.suggestionTaken)} · ${pct(w.firstSuggestionRight)} · ${pct(w.autocorrectUndone)} · ${pct(w.swipeFirstRight)}",
+                style = MaterialTheme.typography.bodySmall)
+        }
+        val j = PlinthscapesLearning.journal()
+        if (j != null) Text(stringResource(R.string.plinthscapes_journal_size, j.months().size,
+            android.text.format.Formatter.formatShortFileSize(ctx, j.sizeBytes()), PlinthscapesLearning.memory.archivedCount),
+            style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp))
+        Text(stringResource(R.string.plinthscapes_self_tuning), style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 8.dp))
+        NightlyLog.read(ctx).take(6).forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
+        TextButton(onClick = {
+            toast(ctx, if (PlinthscapesLearning.undoLastTuning(ctx)) R.string.plinthscapes_undo_tuning_done else R.string.plinthscapes_undo_tuning_none)
+        }) { Text(stringResource(R.string.plinthscapes_undo_tuning)) }
+    }
+}
+
+@Composable
+private fun NightlyBackupPreference(setting: Setting) {
+    val ctx = LocalContext.current
+    var configured by remember { mutableStateOf(NightlyBackup.isConfigured(ctx)) }
+    var pickedFolder by remember { mutableStateOf<android.net.Uri?>(null) }
+    var showMenu by rememberSaveable { mutableStateOf(false) }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) {
+            ctx.contentResolver.takePersistableUriPermission(uri,
+                android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+            pickedFolder = uri
+        }
+    }
+    val last = ctx.prefs().getLong(NightlyBackup.PREF_LAST_BACKUP, 0L)
+    val lastText = if (last == 0L) stringResource(R.string.plinthscapes_never)
+        else java.time.Instant.ofEpochSecond(last).atZone(java.time.ZoneId.systemDefault()).toLocalDateTime().withSecond(0).withNano(0).toString().replace('T', ' ')
+    Preference(
+        name = setting.title,
+        description = if (configured) stringResource(R.string.plinthscapes_nightly_backup_on, lastText) else stringResource(R.string.plinthscapes_nightly_backup_off),
+        onClick = {
+            if (!PlinthscapesLearning.isReady) toast(ctx, R.string.plinthscapes_memory_not_ready)
+            else if (configured) showMenu = true else launcher.launch(null)
+        }
+    )
+    if (showMenu) ThreeButtonAlertDialog(
+        onDismissRequest = { showMenu = false },
+        onConfirmed = {
+            PlinthscapesLearning.runNightlyNow(ctx) { }
+            toast(ctx, R.string.plinthscapes_nightly_running)
+        },
+        confirmButtonText = stringResource(R.string.plinthscapes_nightly_backup_now),
+        neutralButtonText = stringResource(R.string.plinthscapes_nightly_backup_change),
+        onNeutral = { launcher.launch(null) },
+        title = { Text(setting.title) },
+        content = {
+            Column {
+                NightlyLog.read(ctx).take(5).forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
+                TextButton(onClick = { NightlyBackup.turnOff(ctx); configured = false; showMenu = false }) {
+                    Text(stringResource(R.string.plinthscapes_nightly_backup_off_button))
+                }
+            }
+        },
+    )
+    val folder = pickedFolder
+    if (folder != null) PasswordDialog(R.string.plinthscapes_nightly_backup, onDismiss = { pickedFolder = null }) { pw ->
+        pickedFolder = null
+        NightlyBackup.configure(ctx, folder, pw)
+        pw.fill(' ')
+        configured = true
+        PlinthscapesLearning.runNightlyNow(ctx) { }
+        toast(ctx, R.string.plinthscapes_nightly_running)
+    }
+}
+
 private const val TAMIL_SECTION = "\n\u0000TAMIL\n"
 
 /** Saved snippets: one "name = text" per line; typing name= shows the text. */
@@ -441,9 +525,8 @@ private fun BackupPreference(setting: Setting) {
         password = null
         if (uri == null) return@rememberLauncherForActivityResult
         try {
-            val snippets = (ctx.prefs().getString(SmartChipSuggestions.PREF_SNIPPETS, "") ?: "") + TAMIL_SECTION +
-                Tanglish.learned.entries.joinToString("\n") { "${it.key}\t${it.value}" }
-            ctx.contentResolver.openOutputStream(uri)!!.use { PlinthscapesBackup.write(PlinthscapesLearning.memory, snippets, pw, it) }
+            val snippets = ctx.prefs().getString(SmartChipSuggestions.PREF_SNIPPETS, "") ?: ""
+            ctx.contentResolver.openOutputStream(uri)!!.use { PlinthscapesBackup.write(PlinthscapesLearning.memory, snippets, pw, it, NightlyBackup.extras(ctx)) }
             toast(ctx, R.string.plinthscapes_backup_done)
         } catch (e: Exception) {
             Log.w("PlinthscapesBackup", "backup failed", e)
@@ -471,12 +554,10 @@ private fun RestorePreference(setting: Setting) {
     if (uri != null) PasswordDialog(R.string.plinthscapes_restore, onDismiss = { file = null }) { pw ->
         file = null
         try {
-            val all = ctx.contentResolver.openInputStream(uri)!!.use { PlinthscapesBackup.read(it, pw, PlinthscapesLearning.memory) }
-            val snippets = all.substringBefore(TAMIL_SECTION)
-            all.substringAfter(TAMIL_SECTION, "").lines().forEach { line ->
-                val i = line.indexOf('\t'); if (i > 0) Tanglish.learned[line.substring(0, i)] = line.substring(i + 1)
-            }
-            TamilStore.save()
+            val contents = ctx.contentResolver.openInputStream(uri)!!.use { PlinthscapesBackup.readAll(it, pw, PlinthscapesLearning.memory) }
+            val snippets = contents.snippets.substringBefore(TAMIL_SECTION) // backups from 0.3 may carry an old Tamil section
+            val journal = PlinthscapesLearning.journal() ?: JournalStore(ctx)
+            contents.extras.forEach { (name, bytes) -> if (name.startsWith("journal/")) journal.importPlain(name.removePrefix("journal/"), bytes) }
             if (snippets.isNotBlank()) ctx.prefs().edit { putString(SmartChipSuggestions.PREF_SNIPPETS, snippets) }
             PlinthscapesLearning.forceSave()
             toast(ctx, R.string.plinthscapes_restore_done)
@@ -500,8 +581,9 @@ private fun MyTypingDialog(onDismiss: () -> Unit) {
         confirmButtonText = stringResource(R.string.plinthscapes_close),
         title = { Text(stringResource(R.string.plinthscapes_my_typing)) },
         content = {
-            if (words.isEmpty()) Text(stringResource(R.string.plinthscapes_my_typing_empty))
-            else LazyColumn(Modifier.heightIn(max = 420.dp)) {
+            LazyColumn(Modifier.heightIn(max = 480.dp)) {
+                item { HowItsDoing() }
+                if (words.isEmpty()) item { Text(stringResource(R.string.plinthscapes_my_typing_empty)) }
                 item {
                     Text(stringResource(R.string.plinthscapes_my_typing_header, PlinthscapesLearning.memory.wordCount,
                         PlinthscapesLearning.memory.sequenceCount), style = MaterialTheme.typography.bodySmall)

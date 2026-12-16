@@ -9,9 +9,9 @@
 <resources>
     <!-- Preferable keyboard height in absolute scale: 48.0mm -->
     <!-- This config_default_keyboard_height value should match with keyboard-heights.xml -->
-    <dimen name="config_default_keyboard_height">302.4dp</dimen>
-    <fraction name="config_max_keyboard_height">46%p</fraction>
-    <fraction name="config_min_keyboard_height">-35.0%p</fraction>
+    <dimen name="config_default_keyboard_height">228.0dp</dimen> <!-- Plinthscapes: shorter on Fold inner screens and tablets -->
+    <fraction name="config_max_keyboard_height">38%p</fraction>
+    <fraction name="config_min_keyboard_height">-28.0%p</fraction>
 
     <fraction name="config_keyboard_top_padding_holo">2.335%p</fraction>
     <fraction name="config_keyboard_bottom_padding_holo">3.312%p</fraction>

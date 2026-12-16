@@ -92,19 +92,29 @@ object GlideTyping {
         val xsI = pointers.xCoordinates; val ysI = pointers.yCoordinates
         val xs = FloatArray(n) { xsI[it].toFloat() }; val ys = FloatArray(n) { ysI[it].toFloat() }
         val (prev1, prev2) = MemorySuggestions.previousWords(ngramContext)
+        val prev3 = MemorySuggestions.thirdPreviousWord(ngramContext)
         val group = MemorySuggestions.currentGroup()
         val now = PlinthscapesLearning.nowSeconds()
         val memoryActive = MemorySuggestions.isActive()
         val prior: (String) -> Double = { w ->
             if (!memoryActive) 0.0 else {
-                val m = memory.multiplier(w, "", prev1, prev2, group, now)
+                val m = memory.multiplier(w, "", prev1, prev2, group, now, prev3)
                 if (m <= 0.0) -1000.0 else ln(m)
             }
         }
+        val gw = PlinthscapesLearning.glideWeights
+        val weights = com.plinthscapes.keyboard.glide.GlideScoreWeights(gw.shape, gw.location, gw.freq, gw.prior)
+        main?.weights = weights
+        personal?.weights = weights
         val results = (main?.decode(xs, ys, n, 12, prior).orEmpty() + personal?.decode(xs, ys, n, 6, prior).orEmpty())
             .groupBy { it.word.lowercase(locale) }.values.map { g -> g.maxBy { it.score } }
             .sortedByDescending { it.score }.take(12)
         if (results.isEmpty()) return emptyList()
+        // for the typing journal: what was on offer and why, so the nightly tuning can re-weigh it
+        MemorySuggestions.lastSwipe = MemorySuggestions.Swipe(results.take(8).map {
+            com.plinthscapes.keyboard.learning.JournalCandidate(it.word, it.score, it.shape.toFloat(), it.location.toFloat(),
+                it.freq.toFloat(), it.ends.toFloat(), it.prior.toFloat())
+        }, System.currentTimeMillis())
         val best = results.first().score
         val prevContext = ngramContext.extractPrevWordsContext()
         return results.map { r ->

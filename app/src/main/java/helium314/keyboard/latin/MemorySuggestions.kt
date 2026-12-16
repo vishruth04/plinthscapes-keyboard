@@ -7,13 +7,14 @@ package helium314.keyboard.latin
 import com.plinthscapes.keyboard.learning.AppGroup
 import com.plinthscapes.keyboard.learning.PersonalMemory
 import com.plinthscapes.keyboard.learning.PlinthscapesLearning
-import com.plinthscapes.keyboard.tamil.Tanglish
+import com.plinthscapes.keyboard.learning.JournalCandidate
+import com.plinthscapes.keyboard.learning.JournalEvent
+import com.plinthscapes.keyboard.learning.JournalPrivacy
 import com.plinthscapes.keyboard.words.WordPack
 import helium314.keyboard.latin.SuggestedWords.SuggestedWordInfo
 import helium314.keyboard.latin.common.ComposedData
 import helium314.keyboard.latin.dictionary.Dictionary
 import helium314.keyboard.latin.settings.Settings
-import helium314.keyboard.latin.utils.prefs
 import helium314.keyboard.latin.settings.SettingsValuesForSuggestion
 import helium314.keyboard.latin.utils.SuggestionResults
 import java.util.Locale
@@ -53,6 +54,26 @@ object MemorySuggestions {
         return p1 to p2
     }
 
+    /** The word three back, or null. */
+    fun thirdPreviousWord(ngramContext: NgramContext): String? =
+        if (ngramContext.prevWordCount < 3 || ngramContext.isNthPrevWordBeginningOfSentence(1) || ngramContext.isNthPrevWordBeginningOfSentence(2)
+            || ngramContext.isNthPrevWordBeginningOfSentence(3)) null else ngramContext.getNthPrevWord(3)?.toString()
+
+    // ---------------------------------------------------------------- what was on offer, for the typing journal
+
+    private class Shown(val typed: String, val candidates: List<JournalCandidate>, val millis: Long)
+    @Volatile private var lastShown: Shown? = null
+    @Volatile private var pickedWord: String? = null
+    @Volatile private var pickedMillis = 0L
+
+    class Swipe(val candidates: List<JournalCandidate>, val millis: Long) { @Volatile var used = false }
+    @Volatile var lastSwipe: Swipe? = null
+
+    /** Called just before a suggestion the user tapped is committed. */
+    @JvmStatic fun notePick(word: String) { pickedWord = word; pickedMillis = System.currentTimeMillis() }
+
+    private fun canJournal() = canLearn() && JournalPrivacy.mayRecord(Settings.getValues().mInputAttributes.mTargetApplicationPackageName)
+
     /**
      * Re-rank [results] with what the user has typed before, and add learned words the dictionaries did not offer.
      * Runs on every keypress, so it only does map look-ups and one pass over the learned words.
@@ -67,6 +88,12 @@ object MemorySuggestions {
         val memory = PlinthscapesLearning.memory
         val typed = composedData.mTypedWord
         val (prev1, prev2) = previousWords(ngramContext)
+        val prev3 = thirdPreviousWord(ngramContext)
+        if (typed.isNotEmpty() && !composedData.mIsBatchMode) {
+            // the dictionary's own offer before personal re-ranking: what the nightly tuning replays
+            lastShown = Shown(typed, results.sortedByDescending { it.mScore }.take(8)
+                .map { JournalCandidate(JournalPrivacy.mask(it.mWord), it.mScore.toDouble()) }, System.currentTimeMillis())
+        }
         val group = currentGroup()
         val now = PlinthscapesLearning.nowSeconds()
 
@@ -76,7 +103,7 @@ object MemorySuggestions {
         for (info in results) {
             if (info.mScore > reference && info.mWord != typed) reference = info.mScore
             present += PersonalMemory.keyOf(info.mWord)
-            val m = memory.multiplier(info.mWord, typed, prev1, prev2, group, now)
+            val m = memory.multiplier(info.mWord, typed, prev1, prev2, group, now, prev3)
             if (m == 0.0) continue // the user blocked this word
             out += if (m == 1.0) info else withScore(info, adjust(info.mScore, m))
         }
@@ -114,13 +141,8 @@ object MemorySuggestions {
         out.forEach { results.add(it) }
     }
 
-    /** Tamil script for Tanglish words the user picked, keyed by the Tamil word, to learn the spelling. */
-    private val offeredTamil = ConcurrentHashMap<String, String>()
-
     /**
-     * Construction word pack completions and the Tamil-script version of a Tanglish word.
-     * These never replace what was typed on space: their scores stay below the best suggestion, and the
-     * Tamil word shares no letters with the typed word, so autocorrect's edit-distance check rejects it.
+     * Construction word pack completions (never above the best suggestion unless typed in full).
      */
     private fun addExtras(results: SuggestionResults, composedData: ComposedData, ngramContext: NgramContext, locale: Locale?) {
         if (composedData.mIsBatchMode) return
@@ -142,24 +164,6 @@ object MemorySuggestions {
             results.add(SuggestedWordInfo(w, prevContext, if (exact) base + 1 else (base * 0.9).toInt(), kind, source,
                 SuggestedWordInfo.NOT_AN_INDEX, SuggestedWordInfo.NOT_A_CONFIDENCE))
         }
-        // Tamil script for Tanglish: only when the typed word is not a normal dictionary word
-        if (Settings.getValues().mTanglishTamilEnabled && typed.length >= 3 && Tanglish.looksLikeTanglish(typed)
-                && results.none { it.mWord.equals(typed, ignoreCase = true) } && !WordPack.contains(typed)) {
-            val tamil = Tanglish.toTamil(typed) ?: return
-            offeredTamil[tamil] = typed.lowercase(Locale.ROOT)
-            if (offeredTamil.size > 200) offeredTamil.clear()
-            val score = if (best > 0) (best * 0.97).toInt().coerceAtLeast(1) else DEFAULT_COMPLETION_SCORE
-            results.add(SuggestedWordInfo(tamil, prevContext, score, SuggestedWordInfo.KIND_COMPLETION, source,
-                SuggestedWordInfo.NOT_AN_INDEX, SuggestedWordInfo.NOT_A_CONFIDENCE))
-        }
-    }
-
-    /** Remember which Tamil word the user wants for a Tanglish spelling (saved in the keyboard settings). */
-    private fun learnTamil(word: String) {
-        val tanglish = offeredTamil[word] ?: return
-        if (Tanglish.learned[tanglish] == word) return
-        Tanglish.learned[tanglish] = word
-        TamilStore.save()
     }
 
     private fun adjust(score: Int, m: Double): Int {
@@ -179,16 +183,50 @@ object MemorySuggestions {
         val group = currentGroup()
         val now = PlinthscapesLearning.nowSeconds()
         var (prev1, prev2) = previousWords(ngramContext)
+        var prev3 = thirdPreviousWord(ngramContext)
         var startOfSentence = wasAutoCapitalized || ngramContext.isBeginningOfSentenceContext
+        val journal = canJournal()
         for (w in words) {
-            PlinthscapesLearning.memory.learnWord(w, prev1, prev2, group, startOfSentence, now)
-            prev2 = prev1; prev1 = w; startOfSentence = false
+            PlinthscapesLearning.memory.learnWord(w, prev1, prev2, group, startOfSentence, now, prev3)
+            if (journal) recordCommit(w, listOfNotNull(prev1, prev2, prev3), group, startOfSentence, now, words.size == 1)
+            prev3 = prev2; prev2 = prev1; prev1 = w; startOfSentence = false
         }
         PlinthscapesLearning.scheduleSave()
     }
 
+    /** Works out how the word was entered (typed, picked, autocorrected, swiped) and journals it. */
+    private fun recordCommit(word: String, context: List<String>, group: AppGroup, startOfSentence: Boolean, now: Long, single: Boolean) {
+        if (PersonalMemory.cleanWord(word) == null) return
+        val millis = System.currentTimeMillis()
+        val key = PersonalMemory.keyOf(word)
+        val picked = single && pickedWord != null && PersonalMemory.keyOf(pickedWord!!) == key && millis - pickedMillis < 10_000
+        val swipe = lastSwipe?.takeIf { single && !it.used && millis - it.millis < 20_000 }
+        val shown = lastShown?.takeIf { single && millis - it.millis < 20_000 }
+        pickedWord = null
+        val event = when {
+            swipe != null -> {
+                swipe.used = true
+                JournalEvent(now, JournalEvent.COMMIT, group.ordinal, context.map(JournalPrivacy::mask), JournalPrivacy.mask(word), "",
+                    JournalEvent.METHOD_SWIPED, startOfSentence, swipe.candidates.indexOfFirst { PersonalMemory.keyOf(it.word) == key }, swipe.candidates)
+            }
+            shown != null -> {
+                val method = when {
+                    picked -> JournalEvent.METHOD_PICKED
+                    PersonalMemory.keyOf(shown.typed) == key -> JournalEvent.METHOD_TYPED
+                    else -> JournalEvent.METHOD_AUTOCORRECTED
+                }
+                JournalEvent(now, JournalEvent.COMMIT, group.ordinal, context.map(JournalPrivacy::mask), JournalPrivacy.mask(word),
+                    JournalPrivacy.mask(shown.typed), method, startOfSentence,
+                    shown.candidates.indexOfFirst { PersonalMemory.keyOf(it.word) == key }, shown.candidates)
+            }
+            else -> JournalEvent(now, JournalEvent.COMMIT, group.ordinal, context.map(JournalPrivacy::mask), JournalPrivacy.mask(word),
+                if (picked) "" else JournalPrivacy.mask(word), if (picked) JournalEvent.METHOD_PICKED else JournalEvent.METHOD_TYPED, startOfSentence)
+        }
+        lastShown = null
+        PlinthscapesLearning.record(event)
+    }
+
     fun onSuggestionPicked(word: String) {
-        if (word.isNotEmpty() && !Settings.getValues().mIncognitoModeEnabled) learnTamil(word)
         if (!canLearn() || word.isEmpty()) return
         PlinthscapesLearning.memory.onPicked(word, PlinthscapesLearning.nowSeconds())
         PlinthscapesLearning.scheduleSave()
@@ -197,40 +235,16 @@ object MemorySuggestions {
     fun onCorrectionUndone(typed: String, corrected: String) {
         if (!canLearn()) return
         PlinthscapesLearning.memory.onCorrectionUndone(typed, corrected, PlinthscapesLearning.nowSeconds())
+        if (canJournal()) PlinthscapesLearning.record(JournalEvent(PlinthscapesLearning.nowSeconds(), JournalEvent.UNDO,
+            currentGroup().ordinal, emptyList(), JournalPrivacy.mask(corrected), JournalPrivacy.mask(typed)))
         PlinthscapesLearning.scheduleSave()
     }
 
     fun onWordDeleted(word: String) {
         if (!canLearn()) return
         PlinthscapesLearning.memory.onWordDeleted(word, PlinthscapesLearning.nowSeconds())
+        if (canJournal()) PlinthscapesLearning.record(JournalEvent(PlinthscapesLearning.nowSeconds(), JournalEvent.DELETE,
+            currentGroup().ordinal, emptyList(), JournalPrivacy.mask(word), ""))
         PlinthscapesLearning.scheduleSave()
-    }
-}
-
-/** Keeps the user's Tanglish -> Tamil choices in the keyboard's private settings. */
-object TamilStore {
-    const val PREF_TANGLISH_TAMIL = "plinthscapes_tanglish_tamil"
-    private const val PREF_LEARNED = "plinthscapes_tamil_learned"
-    @Volatile private var loaded = false
-    @Volatile private var appContext: android.content.Context? = null
-
-    fun load(context: android.content.Context) {
-        if (appContext == null) appContext = context.applicationContext ?: context
-        if (loaded) return
-        val app = appContext ?: return
-        try {
-            app.prefs().getString(PREF_LEARNED, "")!!.lines().forEach { line ->
-                val i = line.indexOf('\t'); if (i > 0) Tanglish.learned[line.substring(0, i)] = line.substring(i + 1)
-            }
-            loaded = true
-        } catch (e: Exception) { /* settings not readable before the first unlock */ }
-    }
-
-    fun save() {
-        val app = appContext ?: return
-        try {
-            val text = Tanglish.learned.entries.take(2000).joinToString("\n") { "${it.key}\t${it.value}" }
-            app.prefs().edit().putString(PREF_LEARNED, text).apply()
-        } catch (e: Exception) { }
     }
 }

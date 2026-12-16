@@ -1331,10 +1331,8 @@ New dictionary:
     <string name="plinthscapes_snippets">Saved snippets</string>
     <string name="plinthscapes_snippets_summary">Text you type often (GST number, bank details, office address). Type its name and = to insert it, e.g. gst=</string>
     <string name="plinthscapes_snippets_help">One per line: name = text. Names are letters or numbers. Write \\n for a new line. Kept only on this phone and in your backups. Example:\naddr = Plinthscapes, Chennai\nthanks = Thank you, we will get back to you shortly.</string>
-    <string name="plinthscapes_tamil">Tamil script for Tanglish</string>
-    <string name="plinthscapes_tamil_summary">When you type a Tamil word in English letters (vanakkam, romba, irukku), the Tamil script version is offered in the suggestion strip. Your picks are remembered.</string>
     <string name="plinthscapes_backup">Back up what I learned</string>
-    <string name="plinthscapes_backup_summary">Saves the learned words, snippets and Tamil choices to a file locked with your password, for a new phone or a reinstall</string>
+    <string name="plinthscapes_backup_summary">Saves the learned words, typing journal and snippets to a file locked with your password, for a new phone or a reinstall</string>
     <string name="plinthscapes_restore">Restore from a backup</string>
     <string name="plinthscapes_restore_summary">Replaces what is learned now with a backup file (needs its password)</string>
     <string name="plinthscapes_password_help">At least 6 characters. Without this password the backup cannot be opened, so keep it safe.</string>
@@ -1344,6 +1342,23 @@ New dictionary:
     <string name="plinthscapes_restore_failed">Could not read that backup file</string>
     <string name="plinthscapes_restore_wrong_password">Wrong password, nothing was changed</string>
     <string name="plinthscapes_memory_not_ready">Open the keyboard once after unlocking the phone, then try again</string>
+    <string name="plinthscapes_journal_paused">Pause the typing journal</string>
+    <string name="plinthscapes_journal_paused_summary">While paused, nothing new is added to the journal (the keyboard still suggests from what it learned)</string>
+    <string name="plinthscapes_nightly_backup">Nightly backup folder</string>
+    <string name="plinthscapes_nightly_backup_off">Off. Pick a folder (for example one Syncthing copies to the mini PC) and a password; a locked copy is saved there every night while charging. Keeps 30 daily and 12 monthly copies.</string>
+    <string name="plinthscapes_nightly_backup_on">On. Last copy: %1$s. Tap to run the nightly care now, or long-press settings to change.</string>
+    <string name="plinthscapes_nightly_backup_change">Change folder or password</string>
+    <string name="plinthscapes_nightly_backup_now">Run now</string>
+    <string name="plinthscapes_nightly_backup_off_button">Turn off</string>
+    <string name="plinthscapes_nightly_running">Running tuning and backup in the background</string>
+    <string name="plinthscapes_never">never</string>
+    <string name="plinthscapes_how_its_doing">How it\'s doing (per week, newest first)</string>
+    <string name="plinthscapes_how_header">Week · keys saved · suggestion taken · first right · autocorrect undone · swipe first right</string>
+    <string name="plinthscapes_self_tuning">Self-tuning log</string>
+    <string name="plinthscapes_undo_tuning">Undo last tuning</string>
+    <string name="plinthscapes_undo_tuning_done">Previous settings restored</string>
+    <string name="plinthscapes_undo_tuning_none">No earlier settings to go back to</string>
+    <string name="plinthscapes_journal_size">Typing journal: %1$d months, %2$s on this phone; %3$d archived words</string>
     <string name="plinthscapes_smart_chips">Smart answers after \"=\"</string>
     <string name="plinthscapes_smart_chips_summary">Type = after a sum (1250*12=, 50000*18%=), an amount (159300=), a size (1200 sqft=, 2 grounds=, 12 ft=) or today= / now=, and the answer appears in the suggestion strip</string>
 </resources>

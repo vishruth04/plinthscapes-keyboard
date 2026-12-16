@@ -9,8 +9,8 @@
 <resources>
     <!-- Preferable keyboard height in absolute scale: 45.0mm -->
     <!-- This config_default_keyboard_height value should match with keyboard-heights.xml -->
-    <dimen name="config_default_keyboard_height">283.5dp</dimen>
-    <fraction name="config_min_keyboard_height">40%p</fraction>
+    <dimen name="config_default_keyboard_height">232.0dp</dimen>
+    <fraction name="config_min_keyboard_height">34%p</fraction>
 
     <dimen name="config_popup_keys_keyboard_key_height">81.9dp</dimen>
 
@@ -47,7 +47,7 @@
 
     <!-- Emoji keyboard -->
     <fraction name="config_emoji_keyboard_key_width">8.33%p</fraction>
-    <fraction name="config_emoji_keyboard_row_height">40%p</fraction>
+    <fraction name="config_emoji_keyboard_row_height">34%p</fraction>
     <fraction name="config_emoji_keyboard_key_letter_size">64%p</fraction>
     <fraction name="config_emoji_keyboard_key_label_size">64%p</fraction>
     <integer name="config_emoji_keyboard_max_recents_key_count">36</integer>

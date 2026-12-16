@@ -42,8 +42,14 @@ navy/cyan launcher icon, minSdk 23. Package names inside the code stay `helium31
 ## Added in version 0.3.0 (16 Dec 2026)
 - **Construction word pack** (`com/plinthscapes/keyboard/words/WordPack.kt`), used by `MemorySuggestions.addExtras` and swipe.
 - **Saved snippets**: `name = text` lines in Text correction > Saved snippets; `name=` offers the text (SmartChips).
-- **Backup / restore** (`learning/PlinthscapesBackup.kt`): password-locked `.pskb` file with memory, snippets and Tamil picks.
-- **Tanglish to Tamil** (`tamil/Tanglish.kt`, `TamilStore` in `MemorySuggestions.kt`): Tamil script offered for non-English words; picks remembered.
+- **Backup / restore** (`learning/PlinthscapesBackup.kt`): password-locked `.pskb` file with memory and snippets (0.5.0: also the typing journal).
+- ~~Tanglish to Tamil~~ (removed in 0.5.0 at the owner's request; Tanglish words are still learned in Latin letters).
+
+## Added in version 0.5.0 (16 Dec 2026)
+- Self-learning phases A and B: encrypted typing journal kept forever, word archive, Kneser-Ney 4-word context,
+  "How it's doing" measures, nightly self-tuning with a 2-week check and rollback, nightly backup folder.
+- Tamil script removed (Tanglish kept). Shorter keyboard on the Fold inner screen and tablets.
+- Master plan: office repo projects/plinthscapes-keyboard/SELF-LEARNING-PLAN-2026-12-16.md. See CHANGELOG-PLINTHSCAPES.md.
 
 ## Build
 

@@ -29,9 +29,15 @@ data class GlideKey(val char: Char, val centerX: Float, val centerY: Float, val 
 /** A word that can be swiped, with how common it is (0-255, like the dictionaries). */
 data class GlideWord(val word: String, val frequency: Int)
 
-data class GlideResult(val word: String, val score: Double)
+/** A candidate word with its total score and the parts it is made of (kept so the weights can be tuned later). */
+data class GlideResult(val word: String, val score: Double, val shape: Double = 0.0, val location: Double = 0.0,
+                       val freq: Double = 0.0, val ends: Double = 0.0, val prior: Double = 0.0)
+
+/** Weights of the score parts; tuned every night from the user's own swipes. */
+data class GlideScoreWeights(val shape: Double = 1.0, val location: Double = 1.0, val freq: Double = 1.0, val prior: Double = 1.0)
 
 class GlideDecoder(keys: List<GlideKey>, words: List<GlideWord>) {
+    @Volatile var weights = GlideScoreWeights()
     private val keyByChar = HashMap<Char, GlideKey>()
     private val keyList: List<GlideKey>
     private val radius: Float
@@ -112,8 +118,10 @@ class GlideDecoder(keys: List<GlideKey>, words: List<GlideWord>) {
                 val shapeLog = -0.5 * sq(shape / SHAPE_STD)
                 val locationLog = -0.5 * sq(location / (LOCATION_STD * radius))
                 val freqLog = FREQ_WEIGHT * ln(1.0 + c.frequency)
-                val score = shapeLog + locationLog + freqLog + endsPenalty + prior(c.word)
-                results += GlideResult(c.word, score)
+                val p = prior(c.word)
+                val w = weights
+                val score = w.shape * shapeLog + w.location * locationLog + w.freq * freqLog + endsPenalty + w.prior * p
+                results += GlideResult(c.word, score, shapeLog, locationLog, freqLog, endsPenalty, p)
             }
         }
         // the same word can appear from several start/end pairs: keep its best score

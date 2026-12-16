@@ -82,7 +82,6 @@ public class SettingsValues {
     public final boolean mUsePersonalizedDicts;
     public final boolean mPlinthscapesMemoryEnabled;
     public final boolean mSmartChipsEnabled;
-    public final boolean mTanglishTamilEnabled;
     public final java.util.Map<String, String> mPlinthscapesSnippets;
     public final boolean mUseDoubleSpacePeriod;
     public final boolean mBlockPotentiallyOffensive;
@@ -222,7 +221,6 @@ public class SettingsValues {
         mVarToolbarDirection = mToolbarMode != ToolbarMode.HIDDEN && prefs.getBoolean(Settings.PREF_VARIABLE_TOOLBAR_DIRECTION, Defaults.PREF_VARIABLE_TOOLBAR_DIRECTION);
         mUsePersonalizedDicts = prefs.getBoolean(Settings.PREF_KEY_USE_PERSONALIZED_DICTS, Defaults.PREF_KEY_USE_PERSONALIZED_DICTS);
         mSmartChipsEnabled = prefs.getBoolean(helium314.keyboard.latin.SmartChipSuggestions.PREF_SMART_CHIPS, true);
-        mTanglishTamilEnabled = prefs.getBoolean(helium314.keyboard.latin.TamilStore.PREF_TANGLISH_TAMIL, true);
         mPlinthscapesSnippets = com.plinthscapes.keyboard.chips.SmartChips.INSTANCE.parseSnippets(
                 prefs.getString(helium314.keyboard.latin.SmartChipSuggestions.PREF_SNIPPETS, ""));
         mPlinthscapesMemoryEnabled = mUsePersonalizedDicts && prefs.getBoolean(com.plinthscapes.keyboard.learning.PlinthscapesLearning.PREF_ENABLED, com.plinthscapes.keyboard.learning.PlinthscapesLearning.DEFAULT_ENABLED);
