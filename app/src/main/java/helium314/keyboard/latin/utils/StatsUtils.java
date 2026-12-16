@@ -27,6 +27,9 @@ public final class StatsUtils {
     public static void onPickSuggestionManually(final SuggestedWords suggestedWords,
             final SuggestedWords.SuggestedWordInfo suggestionInfo,
             final DictionaryFacilitator dictionaryFacilitator) {
+        // Plinthscapes: a tapped suggestion counts extra in the personal memory
+        if (suggestionInfo != null && !suggestionInfo.isKindOf(SuggestedWords.SuggestedWordInfo.KIND_TYPED))
+            helium314.keyboard.latin.MemorySuggestions.INSTANCE.onSuggestionPicked(suggestionInfo.mWord);
     }
 
     public static void onBackspaceWordDelete(int wordLength) {

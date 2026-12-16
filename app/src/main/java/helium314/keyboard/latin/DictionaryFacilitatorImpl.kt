@@ -97,6 +97,7 @@ class DictionaryFacilitatorImpl : DictionaryFacilitator {
     }
 
     override fun onFinishInput() {
+        com.plinthscapes.keyboard.learning.PlinthscapesLearning.flush() // Plinthscapes: save the memory when typing ends
         for (dictGroup in dictionaryGroups) {
             DictionaryFacilitator.ALL_DICTIONARY_TYPES.forEach { dictGroup.getDict(it)?.onFinishInput() }
         }
@@ -135,6 +136,7 @@ class DictionaryFacilitatorImpl : DictionaryFacilitator {
         dictNamePrefix: String,
         listener: DictionaryInitializationListener?
     ) {
+        com.plinthscapes.keyboard.learning.PlinthscapesLearning.ensureLoaded(context) // Plinthscapes
         Log.i(TAG, "resetDictionaries, force reloading main dictionary: $forceReloadMainDictionary")
 
         val locales = getUsedLocales(newLocale, context)
@@ -314,6 +316,9 @@ class DictionaryFacilitatorImpl : DictionaryFacilitator {
             addToPersonalDictionaryIfInvalidButInHistory(suggestion)
         }
 
+        // Plinthscapes: learn the committed words into the personal memory too
+        MemorySuggestions.onWordsCommitted(words, ngramContext, wasAutoCapitalized)
+
         var ngramContextForCurrentWord = ngramContext
         val preferredGroup = currentlyPreferredDictionaryGroup
         for (i in words.indices) {
@@ -472,6 +477,8 @@ class DictionaryFacilitatorImpl : DictionaryFacilitator {
     override fun unlearnFromUserHistory(word: String, ngramContext: NgramContext,
                     timeStampInSeconds: Long, event: DictionaryFacilitator.UnlearnEvent) {
         // TODO: Decide whether or not to remove the word on BACKSPACE.
+        if (event == DictionaryFacilitator.UnlearnEvent.BACKSPACE)
+            MemorySuggestions.onWordDeleted(word) // Plinthscapes: undo what was just learned from a deleted word
         if (event != DictionaryFacilitator.UnlearnEvent.BACKSPACE) {
             currentlyPreferredDictionaryGroup.getSubDict(Dictionary.TYPE_USER_HISTORY)?.removeUnigramEntryDynamically(word)
         }
@@ -486,6 +493,21 @@ class DictionaryFacilitatorImpl : DictionaryFacilitator {
         composedData: ComposedData, ngramContext: NgramContext, keyboard: Keyboard,
         settingsValuesForSuggestion: SettingsValuesForSuggestion, sessionId: Int, inputStyle: Int
     ): SuggestionResults {
+        // Plinthscapes: built-in open swipe typing when Google's gesture library is not installed
+        if (GlideTyping.isBuiltIn()) {
+            val group = currentlyPreferredDictionaryGroup
+            val mainDict = group.getDict(Dictionary.TYPE_MAIN)
+            if (composedData.mIsBatchMode) {
+                val glideResults = SuggestionResults(
+                    SuggestedWords.MAX_SUGGESTIONS, ngramContext.isBeginningOfSentenceContext, false
+                )
+                GlideTyping.suggest(composedData, ngramContext, keyboard, group.locale, mainDict ?: Dictionary.DICTIONARY_USER_TYPED)
+                    .forEach { if (!isBlacklisted(it.mWord)) glideResults.add(it) }
+                return glideResults
+            }
+            if (Settings.getValues().mGestureInputEnabled) GlideTyping.prepare(group.locale, mainDict)
+        }
+
         val proximityInfoHandle = keyboard.proximityInfo.nativeProximityInfo
         val weightOfLangModelVsSpatialModel = floatArrayOf(Dictionary.NOT_A_WEIGHT_OF_LANG_MODEL_VS_SPATIAL_MODEL)
 
@@ -510,6 +532,9 @@ class DictionaryFacilitatorImpl : DictionaryFacilitator {
             suggestionResults.addAll(it)
             suggestionResults.mRawSuggestions?.addAll(it)
         }
+
+        // Plinthscapes: re-rank with the personal memory and add learned words
+        MemorySuggestions.apply(suggestionResults, composedData, ngramContext, dictionaryGroups[0].locale)
 
         includeAtLeastTwoWordSuggestions(suggestionResults, suggestionsArray, composedData.mTypedWord)
 

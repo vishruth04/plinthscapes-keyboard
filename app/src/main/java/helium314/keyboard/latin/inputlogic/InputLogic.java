@@ -40,6 +40,8 @@ import helium314.keyboard.latin.DictionaryFacilitator;
 import helium314.keyboard.latin.dictionary.DictionaryFactory;
 import helium314.keyboard.latin.LastComposedWord;
 import helium314.keyboard.latin.LatinIME;
+import helium314.keyboard.latin.MemorySuggestions;
+import helium314.keyboard.latin.SmartChipSuggestions;
 import helium314.keyboard.latin.NgramContext;
 import helium314.keyboard.latin.RichInputConnection;
 import helium314.keyboard.latin.SingleDictionaryFacilitator;
@@ -293,6 +295,23 @@ public final class InputLogic {
             deleteTextReplacedByEmoji();
         }
 
+        final com.plinthscapes.keyboard.chips.Chip chip = SmartChipSuggestions.chipFor(suggestionInfo);
+        if (chip != null) {
+            final InputTransaction chipTransaction = new InputTransaction(settingsValues,
+                    Event.createSuggestionPickedEvent(suggestionInfo), SystemClock.uptimeMillis(), mSpaceState, keyboardCapsMode);
+            chipTransaction.setDidAffectContents();
+            mConnection.beginBatchEdit();
+            if (mWordComposer.isComposingWord()) mConnection.finishComposingText();
+            resetComposingState(true /* alsoResetLastComposedWord */);
+            if (chip.getDeleteBefore() > 0) mConnection.deleteTextBeforeCursor(chip.getDeleteBefore());
+            mConnection.commitText(chip.getText(), 1);
+            mConnection.endBatchEdit();
+            mSpaceState = SpaceState.NONE;
+            mSuggestedWords = SuggestedWords.getEmptyInstance();
+            mSuggestionStripViewAccessor.setNeutralSuggestionStrip();
+            chipTransaction.requireShiftUpdate(InputTransaction.SHIFT_UPDATE_NOW);
+            return chipTransaction;
+        }
         SuggestedWords suggestedWords = mSuggestedWords;
         String suggestion = suggestionInfo.mWord;
         // If this is a punctuation picked from the suggestion strip, pass it to onCodeInput
@@ -312,6 +331,7 @@ public final class InputLogic {
                 BackgroundGatheringCache.INSTANCE.onPickSuggestion(suggestionInfo, mWordComposer.getTypedWord());
         }
 
+        MemorySuggestions.notePick(suggestion); // Plinthscapes typing journal
         Event event = Event.createSuggestionPickedEvent(suggestionInfo);
         InputTransaction inputTransaction = new InputTransaction(settingsValues, event,
             SystemClock.uptimeMillis(), mSpaceState, keyboardCapsMode);
@@ -1257,7 +1277,7 @@ public final class InputLogic {
 
             mConnection.commitCodePoint(codePoint);
 
-            if (isInlineEmojiSearchAction()) {
+            if (isInlineEmojiSearchAction() || SmartChipSuggestions.isTrigger(codePoint)) {
                 inputTransaction.setRequiresUpdateSuggestions();
             } else {
                 // Set punctuation right away. onUpdateSelection will fire but tests whether it is
@@ -1968,6 +1988,9 @@ public final class InputLogic {
         }
         mConnection.deleteTextBeforeCursor(deleteLength);
         if (!TextUtils.isEmpty(committedWord)) {
+            // Plinthscapes: the user undid an autocorrection; remember that they wanted what they typed
+            if (!inputTransaction.getSettingsValues().mIncognitoModeEnabled && !TextUtils.isEmpty(originallyTypedWord))
+                MemorySuggestions.INSTANCE.onCorrectionUndone(originallyTypedWord.toString(), committedWordString);
             unlearnWord(committedWordString, inputTransaction.getSettingsValues(), DictionaryFacilitator.UnlearnEvent.REVERT);
         }
         final String stringToCommit = originallyTypedWord +
@@ -2562,6 +2585,15 @@ public final class InputLogic {
         if (keyboard == null) {
             callback.onGetSuggestedWords(SuggestedWords.getEmptyInstance());
             return;
+        }
+        if (inputStyle != SuggestedWords.INPUT_STYLE_UPDATE_BATCH && inputStyle != SuggestedWords.INPUT_STYLE_TAIL_BATCH
+                && !mWordComposer.isComposingWord() && !isInlineEmojiSearchAction()) {
+            // Plinthscapes smart chips: calculator, amounts in words, units, dates after "="
+            final SuggestedWords chips = SmartChipSuggestions.suggestions(mConnection.getTextBeforeCursor(60, 0), sequenceNumber);
+            if (chips != null) {
+                callback.onGetSuggestedWords(chips);
+                return;
+            }
         }
         if (inputStyle != SuggestedWords.INPUT_STYLE_UPDATE_BATCH && inputStyle != SuggestedWords.INPUT_STYLE_TAIL_BATCH
                         && isInlineEmojiSearchAction()) {

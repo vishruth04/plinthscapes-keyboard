@@ -1,0 +1,519 @@
+/*
+ * Plinthscapes Keyboard - personal learning memory.
+ * SPDX-License-Identifier: GPL-3.0-only
+ *
+ * Pure Kotlin (no Android classes), so it can be unit tested on the laptop.
+ * Keeps statistics: words, 2-, 3- and 4-word sequences, picks, rejections and
+ * "typed X but kept Y" corrections, each with a strength that fades over time.
+ * The full history lives in the separate typing journal (TypingJournal), from which this memory can be rebuilt.
+ * Words pushed out by the size limit go to an archive, never deleted.
+ * Next-word probabilities use interpolated Kneser-Ney smoothing (absolute discounting with continuation counts).
+ */
+package com.plinthscapes.keyboard.learning
+
+import java.io.DataInputStream
+import java.io.DataOutputStream
+import java.io.IOException
+import java.util.Locale
+import kotlin.math.ln
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.pow
+
+/** Which kind of app the text is typed in. Words are ranked a little higher in the kind of app they are used in. */
+enum class AppGroup {
+    CHAT, EMAIL, WORK, OTHER;
+
+    companion object {
+        private val chat = setOf(
+            "com.whatsapp", "com.whatsapp.w4b", "org.telegram.messenger", "org.thoughtcrime.securesms",
+            "com.google.android.apps.messaging", "com.samsung.android.messaging", "com.instagram.android",
+            "com.facebook.orca", "com.google.android.apps.dynamite", "com.discord",
+        )
+        private val email = setOf(
+            "com.google.android.gm", "com.microsoft.office.outlook", "com.samsung.android.email.provider",
+            "com.zoho.mail", "ch.protonmail.android",
+        )
+
+        fun forPackage(packageName: String?): AppGroup = when {
+            packageName == null -> OTHER
+            packageName in chat -> CHAT
+            packageName in email -> EMAIL
+            packageName.startsWith("com.plinthscapes") -> WORK
+            else -> OTHER
+        }
+    }
+}
+
+/** A strength that halves every [halfLifeSeconds] unless it is used again. */
+class Strength(var value: Double = 0.0, var lastSeconds: Long = 0) {
+    fun at(nowSeconds: Long, halfLifeSeconds: Double): Double {
+        if (value <= 0.0) return 0.0
+        val age = max(0L, nowSeconds - lastSeconds).toDouble()
+        return value * 0.5.pow(age / halfLifeSeconds)
+    }
+
+    fun add(amount: Double, nowSeconds: Long, halfLifeSeconds: Double) {
+        value = max(0.0, at(nowSeconds, halfLifeSeconds) + amount)
+        lastSeconds = nowSeconds
+    }
+}
+
+class WordEntry(var display: String) {
+    val uses = Strength()
+    val picks = Strength()
+    val rejects = Strength()
+    /** Not faded: how many times in total, used to decide if a word is "known" and for the My typing screen later. */
+    var total = 0
+    val perGroup = IntArray(AppGroup.entries.size)
+    var blocked = false
+    /** Times seen capitalised in the middle of a sentence vs in lower case, to learn names like "Plinthscapes". */
+    var capitalisedMidSentence = 0
+    var lowerMidSentence = 0
+}
+
+data class Ranked(val word: String, val strength: Double)
+
+/**
+ * The ranking weights. They start at hand-picked values and are then tuned every night from the user's own
+ * typing by SelfTuner (kept only when they beat the current ones on the last two weeks).
+ */
+data class RankingParams(
+    val wUses: Double = 0.25,
+    val wContext: Double = 1.5,
+    val wGroup: Double = 0.3,
+    val wPicks: Double = 0.15,
+    val rejectBase: Double = 0.5,
+    val undoneBase: Double = 0.15,
+    val maxMultiplier: Double = 4.0,
+) {
+    fun encode(): String = listOf(wUses, wContext, wGroup, wPicks, rejectBase, undoneBase, maxMultiplier).joinToString(",")
+
+    companion object {
+        fun decode(s: String?): RankingParams? = try {
+            val v = s!!.split(',').map { it.toDouble() }
+            RankingParams(v[0], v[1], v[2], v[3], v[4], v[5], v[6])
+        } catch (e: Exception) { null }
+    }
+}
+
+/** A word moved out of the active memory by the size limit; brought back with its history if used again. */
+class ArchivedWord(val display: String, val total: Int, val lastSeconds: Long)
+
+class PersonalMemory(
+    /** How fast unused words fade. 60 days by default. */
+    val halfLifeSeconds: Double = 60.0 * 24 * 3600,
+    val rejectHalfLifeSeconds: Double = 30.0 * 24 * 3600,
+    /** A word must be used this many times before it is suggested on its own (so one-off typos are not learned). */
+    val minUsesToSuggest: Int = 2,
+    val maxWords: Int = 30_000,
+    val maxSequences: Int = 120_000,
+) {
+    private val words = HashMap<String, WordEntry>()
+    /** key "a\u0001b" (b follows a) or "a\u0001b\u0001c" (c follows a b) */
+    private val sequences = HashMap<String, Strength>()
+    /** key "a" or "a\u0001b": total strength of everything that followed this context */
+    private val followTotals = HashMap<String, Strength>()
+    /** key "typed\u0001rejected": the user undid an autocorrection from typed to rejected */
+    private val corrections = HashMap<String, Strength>()
+    /** Words pushed out by [maxWords]: kept forever, restored when used again. */
+    private val archive = HashMap<String, ArchivedWord>()
+    /** Kneser-Ney helpers, rebuilt from [sequences]: distinct words after a context, distinct contexts before a word. */
+    private val followTypes = HashMap<String, Int>()
+    private val precedeTypes = HashMap<String, Int>()
+    private var bigramTypes = 0
+
+    @Volatile var params = RankingParams()
+
+    private class Recent(val key: String, val seqKeys: List<String>, val ctxKeys: List<String>, val seconds: Long)
+    private val recent = ArrayDeque<Recent>()
+
+    @Volatile var changeCount = 0L
+        private set
+
+    val wordCount: Int @Synchronized get() = words.size
+    val sequenceCount: Int @Synchronized get() = sequences.size
+    val archivedCount: Int @Synchronized get() = archive.size
+
+    // ------------------------------------------------------------------ learning
+
+    /**
+     * Learn one committed word.
+     * @param prev1 the word just before it (null at the start of a sentence or field)
+     * @param prev2 the word before prev1
+     * @param startOfSentence true if the word starts a sentence (its capital letter then tells us nothing)
+     */
+    @Synchronized
+    fun learnWord(word: String, prev1: String?, prev2: String?, group: AppGroup, startOfSentence: Boolean, nowSeconds: Long,
+                  prev3: String? = null) {
+        val clean = cleanWord(word) ?: return
+        val key = keyOf(clean)
+        val entry = words.getOrPut(key) {
+            WordEntry(clean).also { e -> archive.remove(key)?.let { a -> e.total = a.total; e.display = a.display } }
+        }
+        entry.uses.add(1.0, nowSeconds, halfLifeSeconds)
+        entry.total++
+        entry.perGroup[group.ordinal]++
+        if (!startOfSentence) {
+            if (clean[0].isUpperCase() && clean.drop(1).any { it.isLowerCase() }) entry.capitalisedMidSentence++
+            else if (clean == clean.lowercase(Locale.ROOT)) entry.lowerMidSentence++
+        }
+        entry.display = when {
+            entry.capitalisedMidSentence > entry.lowerMidSentence -> clean.replaceFirstChar { it.uppercaseChar() }
+            entry.lowerMidSentence > 0 -> clean.lowercase(Locale.ROOT)
+            else -> entry.display
+        }
+        if (clean.any { it.isUpperCase() } && clean.drop(1).any { it.isUpperCase() } && !startOfSentence) entry.display = clean // e.g. "GST", "ShreeRam"
+
+        val seqKeys = ArrayList<String>(3)
+        val ctxKeys = ArrayList<String>(3)
+        val p1 = prev1?.let { cleanWord(it) }?.let { keyOf(it) }
+        val p2 = prev2?.let { cleanWord(it) }?.let { keyOf(it) }
+        val p3 = prev3?.let { cleanWord(it) }?.let { keyOf(it) }
+        if (p1 != null) {
+            seqKeys += p1 + SEP + key; ctxKeys += p1
+            if (p2 != null) {
+                seqKeys += p2 + SEP + p1 + SEP + key; ctxKeys += p2 + SEP + p1
+                if (p3 != null) { seqKeys += p3 + SEP + p2 + SEP + p1 + SEP + key; ctxKeys += p3 + SEP + p2 + SEP + p1 }
+            }
+        }
+        seqKeys.forEach { k ->
+            val s = sequences[k]
+            if (s == null) { sequences[k] = Strength().also { it.add(1.0, nowSeconds, halfLifeSeconds) }; typeAdded(k) }
+            else s.add(1.0, nowSeconds, halfLifeSeconds)
+        }
+        ctxKeys.forEach { followTotals.getOrPut(it) { Strength() }.add(1.0, nowSeconds, halfLifeSeconds) }
+
+        recent.addLast(Recent(key, seqKeys, ctxKeys, nowSeconds))
+        while (recent.size > 30) recent.removeFirst()
+        changeCount++
+        if (words.size > maxWords || sequences.size > maxSequences) prune(nowSeconds)
+    }
+
+    /** The user tapped this suggestion. */
+    @Synchronized
+    fun onPicked(word: String, nowSeconds: Long) {
+        val clean = cleanWord(word) ?: return
+        val entry = words.getOrPut(keyOf(clean)) { WordEntry(clean) }
+        entry.picks.add(1.0, nowSeconds, halfLifeSeconds)
+        entry.rejects.add(-0.5, nowSeconds, rejectHalfLifeSeconds) // picking a word forgives an old rejection a little
+        changeCount++
+    }
+
+    /**
+     * The keyboard changed [typed] into [corrected] and the user undid it.
+     * [corrected] is penalised (more strongly when the same word is typed again) and [typed] becomes a known word.
+     */
+    @Synchronized
+    fun onCorrectionUndone(typed: String, corrected: String, nowSeconds: Long) {
+        val t = cleanWord(typed) ?: return
+        val c = cleanWord(corrected) ?: return
+        if (keyOf(t) == keyOf(c)) return
+        // remove what was just learned for the wrong word
+        forgetRecent(c, nowSeconds, withinSeconds = 120)
+        words[keyOf(c)]?.rejects?.add(1.0, nowSeconds, rejectHalfLifeSeconds)
+        corrections.getOrPut(keyOf(t) + SEP + keyOf(c)) { Strength() }.add(1.0, nowSeconds, rejectHalfLifeSeconds)
+        val entry = words.getOrPut(keyOf(t)) { WordEntry(t) }
+        // the user insisted on this spelling: treat it as known straight away
+        entry.uses.add(1.0, nowSeconds, halfLifeSeconds)
+        entry.total = max(entry.total + 1, minUsesToSuggest)
+        changeCount++
+    }
+
+    /** A word was deleted with backspace right after it was typed: undo what was learned from it. */
+    @Synchronized
+    fun onWordDeleted(word: String, nowSeconds: Long) {
+        val clean = cleanWord(word) ?: return
+        if (forgetRecent(clean, nowSeconds, withinSeconds = 120)) changeCount++
+    }
+
+    private fun forgetRecent(word: String, nowSeconds: Long, withinSeconds: Long): Boolean {
+        val key = keyOf(word)
+        val it = recent.indexOfLast { it.key == key && nowSeconds - it.seconds <= withinSeconds }
+        if (it < 0) return false
+        val r = recent.removeAt(it)
+        words[key]?.let { e ->
+            e.uses.add(-1.0, nowSeconds, halfLifeSeconds)
+            e.total = max(0, e.total - 1)
+            if (e.total == 0 && e.picks.value <= 0.0) words.remove(key)
+        }
+        r.seqKeys.forEach { k -> sequences[k]?.let { s -> s.add(-1.0, nowSeconds, halfLifeSeconds); if (s.value <= 0.01) { sequences.remove(k); typeRemoved(k) } } }
+        r.ctxKeys.forEach { k -> followTotals[k]?.let { s -> s.add(-1.0, nowSeconds, halfLifeSeconds); if (s.value <= 0.01) followTotals.remove(k) } }
+        return true
+    }
+
+    @Synchronized
+    fun setBlocked(word: String, blocked: Boolean) {
+        val clean = cleanWord(word) ?: return
+        words.getOrPut(keyOf(clean)) { WordEntry(clean) }.blocked = blocked
+        changeCount++
+    }
+
+    /** Marks the memory as changed so it is saved (e.g. after a restore). */
+    @Synchronized
+    fun markChanged() { changeCount++ }
+
+    @Synchronized
+    fun clear() {
+        words.clear(); sequences.clear(); followTotals.clear(); corrections.clear(); recent.clear(); archive.clear()
+        followTypes.clear(); precedeTypes.clear(); bigramTypes = 0
+        changeCount++
+    }
+
+    // ------------------------------------------------------------------ using what was learned
+
+    /** True if the user has used this word enough that it should never be "corrected" away. */
+    @Synchronized
+    fun isKnown(word: String): Boolean {
+        val e = words[keyOf(word)] ?: return false
+        return !e.blocked && e.total >= minUsesToSuggest
+    }
+
+    @Synchronized
+    fun isBlocked(word: String): Boolean = words[keyOf(word)]?.blocked == true
+
+    /** Display form of a learned word, e.g. "plinthscapes" -> "Plinthscapes". */
+    @Synchronized
+    fun displayOf(word: String): String? = words[keyOf(word)]?.display
+
+    /**
+     * How much to multiply a dictionary suggestion's score by, from what the user has done before.
+     * 1.0 = no change; above 1 = rank higher; below 1 = rank lower.
+     */
+    @Synchronized
+    fun multiplier(word: String, typed: String, prev1: String?, prev2: String?, group: AppGroup, nowSeconds: Long,
+                   prev3: String? = null, with: RankingParams = params): Double {
+        val p = with
+        val key = keyOf(word)
+        var m = 1.0
+        val e = words[key]
+        if (e != null) {
+            if (e.blocked) return 0.0
+            val uses = e.uses.at(nowSeconds, halfLifeSeconds)
+            val context = contextProbability(key, prev1, prev2, nowSeconds, prev3)
+            val groupShare = if (e.total > 0) e.perGroup[group.ordinal].toDouble() / e.total else 0.0
+            m += p.wUses * log2(1 + uses)
+            m += p.wContext * context
+            m += p.wGroup * groupShare * min(1.0, uses / 5.0)
+            m += p.wPicks * log2(1 + e.picks.at(nowSeconds, halfLifeSeconds))
+            m *= p.rejectBase.pow(e.rejects.at(nowSeconds, rejectHalfLifeSeconds))
+        }
+        if (typed.isNotEmpty()) {
+            val undone = corrections[keyOf(typed) + SEP + key]?.at(nowSeconds, rejectHalfLifeSeconds) ?: 0.0
+            if (undone > 0) m *= p.undoneBase.pow(undone)
+        }
+        return m.coerceIn(0.0, p.maxMultiplier)
+    }
+
+    /**
+     * Learned words that start with [prefix] (case is ignored), best first.
+     * The strength mixes how often and how recently the word was used and how well it fits after prev1/prev2.
+     */
+    @Synchronized
+    fun completions(prefix: String, prev1: String?, prev2: String?, group: AppGroup, nowSeconds: Long, limit: Int): List<Ranked> {
+        if (prefix.isEmpty()) return emptyList()
+        val p = keyOf(prefix)
+        val out = ArrayList<Ranked>()
+        for ((key, e) in words) {
+            if (e.blocked || e.total < minUsesToSuggest || !key.startsWith(p)) continue
+            out += Ranked(e.display, score(key, e, prev1, prev2, group, nowSeconds))
+        }
+        return out.sortedByDescending { it.strength }.take(limit)
+    }
+
+    /** What the user usually types next after prev1 (and prev2), best first. */
+    @Synchronized
+    fun nextWords(prev1: String?, prev2: String?, group: AppGroup, nowSeconds: Long, limit: Int): List<Ranked> {
+        val p1 = prev1?.let { cleanWord(it) }?.let { keyOf(it) } ?: return emptyList()
+        val prefix = p1 + SEP
+        val out = HashMap<String, Double>()
+        for ((k, s) in sequences) {
+            if (!k.startsWith(prefix)) continue
+            val rest = k.substring(prefix.length)
+            if (rest.contains(SEP)) continue
+            val e = words[rest] ?: continue
+            if (e.blocked || s.at(nowSeconds, halfLifeSeconds) < 0.9) continue // seen at least about once recently
+            out[rest] = score(rest, e, prev1, prev2, group, nowSeconds)
+        }
+        return out.entries.sortedByDescending { it.value }.take(limit).map { Ranked(words[it.key]!!.display, it.value) }
+    }
+
+    private fun score(key: String, e: WordEntry, prev1: String?, prev2: String?, group: AppGroup, nowSeconds: Long): Double {
+        val uses = e.uses.at(nowSeconds, halfLifeSeconds)
+        val ctx = contextProbability(key, prev1, prev2, nowSeconds)
+        val groupShare = if (e.total > 0) e.perGroup[group.ordinal].toDouble() / e.total else 0.0
+        val s = (0.25 * log2(1 + uses) + 1.5 * ctx + 0.2 * groupShare + 0.1 * log2(1 + e.picks.at(nowSeconds, halfLifeSeconds)))
+        return s * 0.5.pow(e.rejects.at(nowSeconds, rejectHalfLifeSeconds))
+    }
+
+    /**
+     * Probability that [key] follows the previous words, 0..1, by interpolated Kneser-Ney:
+     * P(w | ctx) = max(c(ctx w) - D, 0) / c(ctx) + D * N1+(ctx .) / c(ctx) * P(w | shorter ctx),
+     * bottoming out in the continuation probability N1+(. w) / N1+(. .). Counts are the fading strengths.
+     * Returns 0 when there is no previous word (no context, no bonus).
+     */
+    private fun contextProbability(key: String, prev1: String?, prev2: String?, nowSeconds: Long, prev3: String? = null): Double {
+        val p1 = prev1?.let { cleanWord(it) }?.let { keyOf(it) } ?: return 0.0
+        val p2 = prev2?.let { cleanWord(it) }?.let { keyOf(it) }
+        val p3 = if (p2 == null) null else prev3?.let { cleanWord(it) }?.let { keyOf(it) }
+        val contexts = buildList {
+            add(p1)
+            if (p2 != null) add(p2 + SEP + p1)
+            if (p3 != null) add(p3 + SEP + p2 + SEP + p1)
+        }
+        var prob = if (bigramTypes > 0) (precedeTypes[key] ?: 0).toDouble() / bigramTypes else 0.0
+        for (ctx in contexts) { // shortest context first, each level interpolates with the one below
+            val total = followTotals[ctx]?.at(nowSeconds, halfLifeSeconds) ?: 0.0
+            if (total <= 0.0) continue
+            val c = sequences[ctx + SEP + key]?.at(nowSeconds, halfLifeSeconds) ?: 0.0
+            val types = followTypes[ctx] ?: 0
+            val discount = min(DISCOUNT, total) // never discount more than was seen
+            prob = max(c - discount, 0.0) / total + discount * types / total * prob
+        }
+        return prob.coerceIn(0.0, 1.0)
+    }
+
+    private fun contextOf(seqKey: String): String = seqKey.substringBeforeLast(SEP)
+
+    private fun typeAdded(seqKey: String) {
+        val ctx = contextOf(seqKey)
+        followTypes[ctx] = (followTypes[ctx] ?: 0) + 1
+        if (ctx.indexOf(SEP) < 0) { // a 2-word sequence: one more distinct word before this word
+            val w = seqKey.substringAfterLast(SEP)
+            precedeTypes[w] = (precedeTypes[w] ?: 0) + 1
+            bigramTypes++
+        }
+    }
+
+    private fun typeRemoved(seqKey: String) {
+        val ctx = contextOf(seqKey)
+        followTypes[ctx] = ((followTypes[ctx] ?: 1) - 1).also { if (it <= 0) followTypes.remove(ctx) }
+        if (ctx.indexOf(SEP) < 0) {
+            val w = seqKey.substringAfterLast(SEP)
+            val n = (precedeTypes[w] ?: 1) - 1
+            if (n <= 0) precedeTypes.remove(w) else precedeTypes[w] = n
+            bigramTypes = max(0, bigramTypes - 1)
+        }
+    }
+
+    private fun rebuildTypeCounts() {
+        followTypes.clear(); precedeTypes.clear(); bigramTypes = 0
+        sequences.keys.forEach { typeAdded(it) }
+    }
+
+    // ------------------------------------------------------------------ housekeeping
+
+    /** Drop the faintest memories when the store gets big. Blocked words are kept. */
+    @Synchronized
+    fun prune(nowSeconds: Long) {
+        if (words.size > maxWords) {
+            val drop = words.entries.filter { !it.value.blocked }
+                .sortedBy { it.value.uses.at(nowSeconds, halfLifeSeconds) + it.value.picks.at(nowSeconds, halfLifeSeconds) }
+                .take(words.size - (maxWords * 9 / 10)).map { it.key }
+            drop.forEach { k -> words.remove(k)?.let { e -> archive[k] = ArchivedWord(e.display, e.total, e.uses.lastSeconds) } }
+        }
+        if (sequences.size > maxSequences) {
+            // faint sequences leave the active memory; they stay in the typing journal and can be rebuilt from it
+            val drop = sequences.entries.sortedBy { it.value.at(nowSeconds, halfLifeSeconds) }
+                .take(sequences.size - (maxSequences * 9 / 10)).map { it.key }
+            drop.forEach { sequences.remove(it) }
+            rebuildTypeCounts()
+        }
+        corrections.entries.removeAll { it.value.at(nowSeconds, rejectHalfLifeSeconds) < 0.05 }
+        changeCount++
+    }
+
+    /** Words the user uses (known, not blocked), with a 0-255 frequency like the dictionaries, for swipe typing. */
+    @Synchronized
+    fun knownWords(nowSeconds: Long): List<Pair<String, Int>> =
+        words.values.filter { !it.blocked && it.total >= minUsesToSuggest }
+            .map { it.display to (120 + 30 * log2(1 + it.uses.at(nowSeconds, halfLifeSeconds))).toInt().coerceIn(0, 255) }
+
+    /** Learned words for a review screen, most used first. */
+    @Synchronized
+    fun topWords(nowSeconds: Long, limit: Int): List<Pair<String, Int>> =
+        words.values.filter { !it.blocked && it.total > 0 }
+            .sortedByDescending { it.uses.at(nowSeconds, halfLifeSeconds) }
+            .take(limit).map { it.display to it.total }
+
+    // ------------------------------------------------------------------ saving
+
+    @Synchronized
+    fun writeTo(out: DataOutputStream) {
+        out.writeInt(MAGIC)
+        out.writeInt(VERSION)
+        out.writeInt(words.size)
+        for ((k, e) in words) {
+            out.writeUTF(k); out.writeUTF(e.display)
+            writeStrength(out, e.uses); writeStrength(out, e.picks); writeStrength(out, e.rejects)
+            out.writeInt(e.total); out.writeBoolean(e.blocked)
+            out.writeInt(e.capitalisedMidSentence); out.writeInt(e.lowerMidSentence)
+            out.writeInt(e.perGroup.size); e.perGroup.forEach { out.writeInt(it) }
+        }
+        writeMap(out, sequences); writeMap(out, followTotals); writeMap(out, corrections)
+        // version 2: the archive
+        out.writeInt(archive.size)
+        for ((k, a) in archive) { out.writeUTF(k); out.writeUTF(a.display); out.writeInt(a.total); out.writeLong(a.lastSeconds) }
+    }
+
+    @Synchronized
+    fun readFrom(input: DataInputStream) {
+        if (input.readInt() != MAGIC) throw IOException("not a Plinthscapes memory file")
+        val version = input.readInt()
+        if (version > VERSION) throw IOException("memory file is from a newer version ($version)")
+        clear()
+        repeat(input.readInt()) {
+            val k = input.readUTF()
+            val e = WordEntry(input.readUTF())
+            readStrength(input, e.uses); readStrength(input, e.picks); readStrength(input, e.rejects)
+            e.total = input.readInt(); e.blocked = input.readBoolean()
+            e.capitalisedMidSentence = input.readInt(); e.lowerMidSentence = input.readInt()
+            val n = input.readInt()
+            repeat(n) { i -> val v = input.readInt(); if (i < e.perGroup.size) e.perGroup[i] = v }
+            words[k] = e
+        }
+        readMap(input, sequences); readMap(input, followTotals); readMap(input, corrections)
+        if (version >= 2) repeat(input.readInt()) {
+            val k = input.readUTF(); archive[k] = ArchivedWord(input.readUTF(), input.readInt(), input.readLong())
+        }
+        rebuildTypeCounts()
+        changeCount = 0
+    }
+
+    private fun writeStrength(out: DataOutputStream, s: Strength) { out.writeDouble(s.value); out.writeLong(s.lastSeconds) }
+    private fun readStrength(input: DataInputStream, s: Strength) { s.value = input.readDouble(); s.lastSeconds = input.readLong() }
+    private fun writeMap(out: DataOutputStream, map: Map<String, Strength>) {
+        out.writeInt(map.size)
+        for ((k, s) in map) { out.writeUTF(k); writeStrength(out, s) }
+    }
+    private fun readMap(input: DataInputStream, map: HashMap<String, Strength>) {
+        repeat(input.readInt()) { val k = input.readUTF(); val s = Strength(); readStrength(input, s); map[k] = s }
+    }
+
+    companion object {
+        private const val SEP = "\u0001"
+        private const val MAGIC = 0x50534B4D // "PSKM"
+        private const val VERSION = 2
+        /** Kneser-Ney discount. */
+        private const val DISCOUNT = 0.75
+
+        fun keyOf(word: String): String = word.lowercase(Locale.ROOT)
+
+        /**
+         * Only real words are learned: letters (any script, so Tamil works too), with inner ' - or digits.
+         * Single letters, numbers, links, emails and very long strings are ignored.
+         */
+        fun cleanWord(raw: String): String? {
+            val w = raw.trim().trim('\'', '"', '(', ')', '[', ']', ',', '.', '!', '?', ';', ':')
+            if (w.length < 2 || w.length > 40) return null
+            if (w.contains(SEP) || w.any { it.isWhitespace() }) return null
+            if (w.contains('@') || w.contains("://") || w.contains('/')) return null
+            if (w.none { it.isLetter() }) return null
+            if (w.count { it.isDigit() } * 2 > w.length) return null // mostly numbers: phone numbers, amounts, codes
+            if (!w.all { it.isLetterOrDigit() || it == '\'' || it == '-' || Character.getType(it) == Character.NON_SPACING_MARK.toInt() || Character.getType(it) == Character.COMBINING_SPACING_MARK.toInt() }) return null
+            return w
+        }
+
+        private fun log2(x: Double) = ln(x) / ln(2.0)
+    }
+}

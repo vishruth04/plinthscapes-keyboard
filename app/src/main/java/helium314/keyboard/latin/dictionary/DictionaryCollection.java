@@ -99,4 +99,10 @@ public final class DictionaryCollection extends Dictionary {
         for (final Dictionary dict : mDictionaries)
             dict.close();
     }
+
+    /** Plinthscapes: list the words of all dictionaries in this collection. */
+    @Override
+    public void forEachWord(final WordVisitor visitor) {
+        for (final Dictionary dict : mDictionaries) dict.forEachWord(visitor);
+    }
 }

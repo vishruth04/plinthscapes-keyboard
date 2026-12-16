@@ -10,11 +10,11 @@ android {
     compileSdk = 37
 
     defaultConfig {
-        applicationId = "helium314.keyboard"
-        minSdk = 21
+        applicationId = "com.plinthscapes.keyboard"
+        minSdk = 23 // Plinthscapes: Android Keystore AES keys need Android 6+
         targetSdk = 37
-        versionCode = 4201
-        versionName = "4.2"
+        versionCode = 4
+        versionName = "0.5.0" // Plinthscapes Keyboard, based on HeliBoard 4.2
         ndk {
             abiFilters.clear()
             abiFilters.addAll(listOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64"))
@@ -66,7 +66,7 @@ android {
             }
             variant.outputs.forEach { output ->
                 if (output is com.android.build.api.variant.impl.VariantOutputImpl) {
-                    output.outputFileName = "HeliBoard_${defaultConfig.versionName}-${variant.buildType}.apk"
+                    output.outputFileName = "PlinthscapesKeyboard_${defaultConfig.versionName}-${variant.buildType}.apk"
                 }
             }
         }

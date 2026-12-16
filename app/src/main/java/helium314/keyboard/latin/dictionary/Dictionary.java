@@ -184,6 +184,15 @@ public abstract class Dictionary {
         return null;
     }
 
+    /** Plinthscapes: receives every real word of a dictionary with its probability (0-255). */
+    public interface WordVisitor {
+        void visit(String word, int probability);
+    }
+
+    /** Plinthscapes: list all words, for the built-in swipe typing. Does nothing for dictionaries that can't list words. */
+    public void forEachWord(final WordVisitor visitor) {
+    }
+
     /**
      * Not a true dictionary. A placeholder used to indicate suggestions that don't come from any
      * real dictionary.
