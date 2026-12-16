@@ -331,6 +331,12 @@ class PersonalMemory(
         changeCount++
     }
 
+    /** Words the user uses (known, not blocked), with a 0-255 frequency like the dictionaries, for swipe typing. */
+    @Synchronized
+    fun knownWords(nowSeconds: Long): List<Pair<String, Int>> =
+        words.values.filter { !it.blocked && it.total >= minUsesToSuggest }
+            .map { it.display to (120 + 30 * log2(1 + it.uses.at(nowSeconds, halfLifeSeconds))).toInt().coerceIn(0, 255) }
+
     /** Learned words for a review screen, most used first. */
     @Synchronized
     fun topWords(nowSeconds: Long, limit: Int): List<Pair<String, Int>> =

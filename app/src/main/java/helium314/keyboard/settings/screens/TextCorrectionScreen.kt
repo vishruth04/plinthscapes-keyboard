@@ -19,6 +19,18 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.tooling.preview.Preview
 import com.plinthscapes.keyboard.learning.PlinthscapesLearning
+import helium314.keyboard.latin.SmartChipSuggestions
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import helium314.keyboard.keyboard.KeyboardSwitcher
 import helium314.keyboard.latin.R
 import helium314.keyboard.latin.permissions.PermissionsUtil
@@ -58,7 +70,7 @@ fun TextCorrectionScreen(
     val autocorrectEnabled = prefs.getBoolean(Settings.PREF_AUTO_CORRECTION, Defaults.PREF_AUTO_CORRECTION)
     val suggestionsVisible = Settings.readToolbarMode(prefs).let { it == ToolbarMode.SUGGESTION_STRIP || it == ToolbarMode.EXPANDABLE }
     val suggestionsEnabled = suggestionsVisible && prefs.getBoolean(Settings.PREF_SHOW_SUGGESTIONS, Defaults.PREF_SHOW_SUGGESTIONS)
-    val gestureEnabled = JniUtils.sHaveGestureLib && prefs.getBoolean(Settings.PREF_GESTURE_INPUT, Defaults.PREF_GESTURE_INPUT)
+    val gestureEnabled = helium314.keyboard.latin.GlideTyping.isAvailable() && prefs.getBoolean(Settings.PREF_GESTURE_INPUT, Defaults.PREF_GESTURE_INPUT)
     val items = listOf(
         SettingsWithoutKey.EDIT_PERSONAL_DICTIONARY,
         R.string.settings_category_correction,
@@ -89,7 +101,10 @@ fun TextCorrectionScreen(
         if (prefs.getBoolean(Settings.PREF_KEY_USE_PERSONALIZED_DICTS, Defaults.PREF_KEY_USE_PERSONALIZED_DICTS))
             PlinthscapesLearning.PREF_ENABLED else null,
         if (prefs.getBoolean(Settings.PREF_KEY_USE_PERSONALIZED_DICTS, Defaults.PREF_KEY_USE_PERSONALIZED_DICTS))
+            PREF_PLINTHSCAPES_MY_TYPING else null,
+        if (prefs.getBoolean(Settings.PREF_KEY_USE_PERSONALIZED_DICTS, Defaults.PREF_KEY_USE_PERSONALIZED_DICTS))
             PREF_CLEAR_PLINTHSCAPES_MEMORY else null,
+        SmartChipSuggestions.PREF_SMART_CHIPS,
         Settings.PREF_BIGRAM_PREDICTIONS,
         Settings.PREF_SUGGEST_PUNCTUATION,
         if (prefs.getBoolean(Settings.PREF_SUGGEST_PUNCTUATION, Defaults.PREF_SUGGEST_PUNCTUATION))
@@ -229,6 +244,14 @@ fun createCorrectionSettings(context: Context) = listOf(
     ) {
         SwitchPreference(it, PlinthscapesLearning.DEFAULT_ENABLED)
     },
+    Setting(context, PREF_PLINTHSCAPES_MY_TYPING, R.string.plinthscapes_my_typing, R.string.plinthscapes_my_typing_summary) { setting ->
+        var show by rememberSaveable { mutableStateOf(false) }
+        Preference(name = setting.title, description = setting.description, onClick = { show = true })
+        if (show) MyTypingDialog(onDismiss = { show = false })
+    },
+    Setting(context, SmartChipSuggestions.PREF_SMART_CHIPS, R.string.plinthscapes_smart_chips, R.string.plinthscapes_smart_chips_summary) {
+        SwitchPreference(it, true)
+    },
     Setting(context, PREF_CLEAR_PLINTHSCAPES_MEMORY, R.string.plinthscapes_memory_clear) { setting ->
         var showConfirmDialog by rememberSaveable { mutableStateOf(false) }
         var words by remember { mutableStateOf(PlinthscapesLearning.memory.wordCount) }
@@ -332,3 +355,37 @@ private fun PreferencePreview() {
 }
 
 private const val PREF_CLEAR_PLINTHSCAPES_MEMORY = "plinthscapes_memory_clear"
+private const val PREF_PLINTHSCAPES_MY_TYPING = "plinthscapes_my_typing"
+
+/** "My typing": the words the keyboard has learned, most used first, each with a button to forget it. */
+@Composable
+private fun MyTypingDialog(onDismiss: () -> Unit) {
+    val now = PlinthscapesLearning.nowSeconds()
+    var words by remember { mutableStateOf(PlinthscapesLearning.memory.topWords(now, 300)) }
+    ConfirmationDialog(
+        onDismissRequest = onDismiss,
+        onConfirmed = onDismiss,
+        confirmButtonText = stringResource(R.string.plinthscapes_close),
+        title = { Text(stringResource(R.string.plinthscapes_my_typing)) },
+        content = {
+            if (words.isEmpty()) Text(stringResource(R.string.plinthscapes_my_typing_empty))
+            else LazyColumn(Modifier.heightIn(max = 420.dp)) {
+                item {
+                    Text(stringResource(R.string.plinthscapes_my_typing_header, PlinthscapesLearning.memory.wordCount,
+                        PlinthscapesLearning.memory.sequenceCount), style = MaterialTheme.typography.bodySmall)
+                }
+                items(words, key = { it.first }) { (word, uses) ->
+                    Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(word, Modifier.weight(1f))
+                        Text(uses.toString(), style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 8.dp))
+                        TextButton(onClick = {
+                            PlinthscapesLearning.memory.setBlocked(word, true)
+                            PlinthscapesLearning.scheduleSave()
+                            words = words.filter { it.first != word }
+                        }) { Text(stringResource(R.string.plinthscapes_forget_word)) }
+                    }
+                }
+            }
+        },
+    )
+}

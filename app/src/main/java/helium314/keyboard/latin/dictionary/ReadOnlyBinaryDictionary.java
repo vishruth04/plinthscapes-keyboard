@@ -121,6 +121,25 @@ public final class ReadOnlyBinaryDictionary extends Dictionary {
         return null;
     }
 
+    /** Plinthscapes: list all words (for the built-in swipe typing), skipping "not a word" and offensive entries. */
+    @Override
+    public void forEachWord(final WordVisitor visitor) {
+        mLock.readLock().lock();
+        try {
+            int token = 0;
+            do {
+                final com.android.inputmethod.latin.BinaryDictionary.GetNextWordPropertyResult result =
+                        mBinaryDictionary.getNextWordProperty(token);
+                final helium314.keyboard.latin.makedict.WordProperty wp = result.mWordProperty;
+                if (wp != null && !wp.mIsNotAWord && !wp.mIsPossiblyOffensive)
+                    visitor.visit(wp.mWord, wp.getProbability());
+                token = result.mNextToken;
+            } while (token != 0);
+        } finally {
+            mLock.readLock().unlock();
+        }
+    }
+
     @Override
     public void close() {
         mLock.writeLock().lock();

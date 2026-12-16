@@ -13,8 +13,8 @@ android {
         applicationId = "com.plinthscapes.keyboard"
         minSdk = 23 // Plinthscapes: Android Keystore AES keys need Android 6+
         targetSdk = 37
-        versionCode = 1
-        versionName = "0.1.0" // Plinthscapes Keyboard, based on HeliBoard 4.2
+        versionCode = 2
+        versionName = "0.2.0" // Plinthscapes Keyboard, based on HeliBoard 4.2
         ndk {
             abiFilters.clear()
             abiFilters.addAll(listOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64"))

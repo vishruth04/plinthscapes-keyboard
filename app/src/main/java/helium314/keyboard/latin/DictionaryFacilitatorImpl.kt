@@ -493,6 +493,21 @@ class DictionaryFacilitatorImpl : DictionaryFacilitator {
         composedData: ComposedData, ngramContext: NgramContext, keyboard: Keyboard,
         settingsValuesForSuggestion: SettingsValuesForSuggestion, sessionId: Int, inputStyle: Int
     ): SuggestionResults {
+        // Plinthscapes: built-in open swipe typing when Google's gesture library is not installed
+        if (GlideTyping.isBuiltIn()) {
+            val group = currentlyPreferredDictionaryGroup
+            val mainDict = group.getDict(Dictionary.TYPE_MAIN)
+            if (composedData.mIsBatchMode) {
+                val glideResults = SuggestionResults(
+                    SuggestedWords.MAX_SUGGESTIONS, ngramContext.isBeginningOfSentenceContext, false
+                )
+                GlideTyping.suggest(composedData, ngramContext, keyboard, group.locale, mainDict ?: Dictionary.DICTIONARY_USER_TYPED)
+                    .forEach { if (!isBlacklisted(it.mWord)) glideResults.add(it) }
+                return glideResults
+            }
+            if (Settings.getValues().mGestureInputEnabled) GlideTyping.prepare(group.locale, mainDict)
+        }
+
         val proximityInfoHandle = keyboard.proximityInfo.nativeProximityInfo
         val weightOfLangModelVsSpatialModel = floatArrayOf(Dictionary.NOT_A_WEIGHT_OF_LANG_MODEL_VS_SPATIAL_MODEL)
 

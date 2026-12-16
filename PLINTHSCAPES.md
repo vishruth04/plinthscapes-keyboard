@@ -25,6 +25,20 @@ The memory works only while HeliBoard's "Personalized suggestions" is on.
 Rename: app id `com.plinthscapes.keyboard` (installs beside Gboard and HeliBoard), name "Plinthscapes Keyboard",
 navy/cyan launcher icon, minSdk 23. Package names inside the code stay `helium314.keyboard.*` so upstream fixes can be merged.
 
+## Added in version 0.2.0 (16 Dec 2026)
+- **Swipe typing built in.** HeliBoard normally needs Google's closed gesture library for swiping. When that
+  library is not installed, our own decoder is used instead (`com/plinthscapes/keyboard/glide/GlideDecoder.kt`,
+  hooked in `helium314/keyboard/latin/GlideTyping.kt` and `DictionaryFacilitatorImpl.getSuggestionResults`).
+  Words come from the main dictionary (top 60,000, read once in the background through the new
+  `Dictionary.forEachWord`) plus the words you use; your memory boosts the words you swipe often.
+- **Smart answers after "="** (`com/plinthscapes/keyboard/chips/SmartChips.kt`, shown by
+  `helium314/keyboard/latin/SmartChipSuggestions.kt`, wired in `InputLogic`): `1250*12=`, `50000*18%=`,
+  `100000+18%=`, `159300=` (1,59,300 / Rupees One Lakh ... Only / 1.59 lakh), `1200 sqft=`, `2 grounds=`,
+  `5 cents=`, `12 ft=`, `today=`, `now=`. Tamil Nadu units: 1 cent = 435.6 sq.ft, 1 ground = 2,400 sq.ft.
+  Nothing adds GST unless you type the %.
+- **My typing** (Settings > Text correction): learned words with a Forget button each.
+- Number row on by default.
+
 ## Build
 
 - Unit tests: `./gradlew :app:testDebugUnitTest --tests 'com.plinthscapes.*'`

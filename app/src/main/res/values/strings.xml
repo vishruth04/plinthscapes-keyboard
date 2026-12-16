@@ -1321,4 +1321,12 @@ New dictionary:
     <string name="plinthscapes_memory_clear">Forget everything learned</string>
     <string name="plinthscapes_memory_clear_summary">%1$d words and %2$d word pairs/triples learned</string>
     <string name="plinthscapes_memory_clear_message">Delete everything the Plinthscapes memory has learned from your typing? This cannot be undone.</string>
+    <string name="plinthscapes_my_typing">My typing</string>
+    <string name="plinthscapes_my_typing_summary">See the words the keyboard has learned from you, and forget any you don\'t want suggested</string>
+    <string name="plinthscapes_my_typing_header">%1$d words and %2$d word pairs/triples learned. Most used first; the number is how often you typed it.</string>
+    <string name="plinthscapes_my_typing_empty">Nothing learned yet. Type for a while and come back.</string>
+    <string name="plinthscapes_forget_word">Forget</string>
+    <string name="plinthscapes_close">Close</string>
+    <string name="plinthscapes_smart_chips">Smart answers after \"=\"</string>
+    <string name="plinthscapes_smart_chips_summary">Type = after a sum (1250*12=, 50000*18%=), an amount (159300=), a size (1200 sqft=, 2 grounds=, 12 ft=) or today= / now=, and the answer appears in the suggestion strip</string>
 </resources>
