@@ -1,6 +1,8 @@
 # Plinthscapes Keyboard: plan for learning that never stops and never loses data
 
-Written 16 Dec 2026, after version 0.3.0 was installed on the owner's phone.
+Written 16 Dec 2026, after version 0.3.0 was installed on the owner's phone. Status: **Pending approval**.
+
+> Main plan and owner decisions: office repo `projects/plinthscapes-keyboard/SELF-LEARNING-PLAN-2026-12-16.md` (Claude Doc https://claude.ai/artifact/N6KEHxL8juX9UNkonC6i5w). This file holds the code-level research notes behind it; where the two differ, the office plan and the owner's choices win.
 
 Goal, in the owner's words: the keyboard's predictive data and its algorithm keep improving on their own, the data is never lost, and it can be reused later to improve other things.
 
