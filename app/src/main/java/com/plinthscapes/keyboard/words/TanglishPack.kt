@@ -35,6 +35,9 @@ object TanglishPack {
 
     val size: Int get() = entries.size
 
+    /** After "Forget everything" or a restore: the learned spellings start again. */
+    fun forgetPreferences() = preferred.clear()
+
     fun contains(word: String): Boolean = sortedKeys.binarySearch(word.lowercase(Locale.ROOT)) >= 0
 
     /** Everyday chat words, for swipe typing (the long Dakshina list would make swiping less accurate). */

@@ -165,6 +165,7 @@ public final class InputLogic {
     public void startInput(final String combiningSpec, final SettingsValues settingsValues) {
         mEnteredText = null;
         mWordBeingCorrectedByCursor = null;
+        MemorySuggestions.resetJournalState(); // Plinthscapes: nothing on offer in the last field carries over
         mConnection.onStartInput();
         if (!mWordComposer.getTypedWord().isEmpty()) {
             // For messaging apps that offer send button, the IME does not get the opportunity
@@ -295,8 +296,17 @@ public final class InputLogic {
             deleteTextReplacedByEmoji();
         }
 
-        final com.plinthscapes.keyboard.chips.Chip chip = SmartChipSuggestions.chipFor(suggestionInfo);
+        com.plinthscapes.keyboard.chips.Chip chip = SmartChipSuggestions.chipFor(suggestionInfo);
         if (chip != null) {
+            // Plinthscapes: only act if the text before the cursor still gives this same chip (the cursor may have
+            // moved or the field changed since it was shown); otherwise do nothing rather than delete the wrong text
+            chip = SmartChipSuggestions.revalidate(chip, mConnection.getTextBeforeCursor(60, 0));
+            if (chip == null) {
+                mSuggestedWords = SuggestedWords.getEmptyInstance();
+                mSuggestionStripViewAccessor.setNeutralSuggestionStrip();
+                return new InputTransaction(settingsValues, Event.createSuggestionPickedEvent(suggestionInfo),
+                        SystemClock.uptimeMillis(), mSpaceState, keyboardCapsMode);
+            }
             final InputTransaction chipTransaction = new InputTransaction(settingsValues,
                     Event.createSuggestionPickedEvent(suggestionInfo), SystemClock.uptimeMillis(), mSpaceState, keyboardCapsMode);
             chipTransaction.setDidAffectContents();

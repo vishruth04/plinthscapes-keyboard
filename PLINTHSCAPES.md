@@ -58,6 +58,11 @@ navy/cyan launcher icon, minSdk 23. Package names inside the code stay `helium31
 - Tanglish word list: `app/src/main/resources/com/plinthscapes/keyboard/words/tanglish.txt` (built by hand + Dakshina,
   CC BY-SA 4.0, https://github.com/google-research-datasets/dakshina; hand list in tools/colloquial_tanglish.txt).
 
+## Added in version 0.7.1 (17 Dec 2026)
+- Fixes from ChatGPT's line-by-line review (crash-safe saving, journal repair, safe restore, streaming backups, privacy
+  gaps, tuning evidence, swipe/chip bugs, Android auto-backup off). See CHANGELOG-PLINTHSCAPES.md and
+  docs/reviews/review-response-0.7.1.md.
+
 ## Build
 
 - Unit tests: `./gradlew :app:testDebugUnitTest --tests 'com.plinthscapes.*'`

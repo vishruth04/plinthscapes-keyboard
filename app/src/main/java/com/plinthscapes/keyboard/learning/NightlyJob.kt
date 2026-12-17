@@ -19,7 +19,11 @@ class NightlyJob : JobService() {
         return true
     }
 
-    override fun onStopJob(params: JobParameters): Boolean = true // try again later
+    /** Android wants the work to stop now (charger out, phone in use): stop it and try again later. */
+    override fun onStopJob(params: JobParameters): Boolean {
+        PlinthscapesLearning.nightlyCancelled = true
+        return true
+    }
 
     companion object {
         private const val JOB_ID = 0x50534B31 // "PSK1"

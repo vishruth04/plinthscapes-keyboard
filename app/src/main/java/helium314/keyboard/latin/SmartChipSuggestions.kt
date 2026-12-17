@@ -50,6 +50,15 @@ object SmartChipSuggestions {
         return SuggestedWords(infos, null, typed, false, false, false, SuggestedWords.INPUT_STYLE_PREDICTION, sequenceNumber)
     }
 
+    /**
+     * The same chip again from the text before the cursor right now, or null if that text no longer gives it
+     * (so a stale chip never deletes text it did not come from).
+     */
+    @JvmStatic fun revalidate(chip: Chip, textBeforeCursor: CharSequence?): Chip? {
+        val sv = Settings.getValues()
+        return SmartChips.compute(textBeforeCursor, snippets = sv.mPlinthscapesSnippets).firstOrNull { it == chip }
+    }
+
     /** The chip behind a picked suggestion, or null if it is an ordinary word. */
     @JvmStatic fun chipFor(info: SuggestedWordInfo): Chip? =
         if (info.mSourceDict?.mDictType == TYPE_SMART_CHIP) lastChips[info.mWord] else null

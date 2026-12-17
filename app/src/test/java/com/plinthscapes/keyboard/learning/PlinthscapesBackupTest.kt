@@ -15,19 +15,19 @@ class PlinthscapesBackupTest {
         val m = PersonalMemory()
         repeat(3) { m.learnWord("shuttering", "the", null, AppGroup.CHAT, false, now) }
         val out = ByteArrayOutputStream()
-        PlinthscapesBackup.write(m, "gst = 33ABC\naddr = Chennai", "secret1".toCharArray(), out)
+        PlinthscapesBackup.write(m, "gst = 33ABC\naddr = Chennai", "secret12".toCharArray(), out)
         val bytes = out.toByteArray()
         assertFalse(String(bytes, Charsets.ISO_8859_1).contains("shuttering")) // encrypted
 
         val restored = PersonalMemory()
         restored.learnWord("other", null, null, AppGroup.CHAT, true, now)
         try {
-            PlinthscapesBackup.read(ByteArrayInputStream(bytes), "wrong12".toCharArray(), restored)
+            PlinthscapesBackup.read(ByteArrayInputStream(bytes), "wrong123".toCharArray(), restored)
             throw AssertionError("wrong password accepted")
         } catch (e: PlinthscapesBackup.WrongPassword) { }
         assertTrue(restored.isKnown("other") || restored.wordCount == 1) // untouched
 
-        val snippets = PlinthscapesBackup.read(ByteArrayInputStream(bytes), "secret1".toCharArray(), restored)
+        val snippets = PlinthscapesBackup.read(ByteArrayInputStream(bytes), "secret12".toCharArray(), restored)
         assertEquals("gst = 33ABC\naddr = Chennai", snippets)
         assertTrue(restored.isKnown("shuttering"))
         assertEquals(0, restored.topWords(now, 10).count { it.first == "other" })

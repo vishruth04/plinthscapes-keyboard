@@ -1319,13 +1319,16 @@ New dictionary:
     <string name="plinthscapes_memory">Learn from my typing (Plinthscapes memory)</string>
     <string name="plinthscapes_memory_summary">Remembers your words, what you usually type next, and the suggestions you pick or undo. Kept encrypted on this phone only; never in password, email-address or incognito fields.</string>
     <string name="plinthscapes_memory_clear">Forget everything learned</string>
-    <string name="plinthscapes_memory_clear_summary">%1$d words and %2$d word pairs/triples learned</string>
-    <string name="plinthscapes_memory_clear_message">Delete everything the Plinthscapes memory has learned from your typing? This cannot be undone.</string>
+    <string name="plinthscapes_memory_clear_summary">%1$d words and %2$d word sequences learned</string>
+    <string name="plinthscapes_memory_clear_message">Delete everything the Plinthscapes memory has learned from your typing, on this phone (memory, typing journal, statistics and tuning)? This cannot be undone. Backup files already saved in your backup folder or on the mini PC are not deleted.</string>
+    <string name="plinthscapes_memory_cleared">Everything learned was forgotten</string>
+    <string name="plinthscapes_memory_clear_failed">Some files could not be deleted; try again</string>
+    <string name="plinthscapes_memory_problem">⚠ Learning is paused: the saved memory could not be opened (%1$s). Nothing was overwritten; it tries again every few minutes. Tap here only if you want to start fresh.</string>
     <string name="plinthscapes_my_typing">My typing</string>
-    <string name="plinthscapes_my_typing_summary">See the words the keyboard has learned from you, and forget any you don\'t want suggested</string>
+    <string name="plinthscapes_my_typing_summary">See the words the keyboard has learned from you, and stop any you don\'t want suggested</string>
     <string name="plinthscapes_my_typing_header">%1$d words and %2$d word pairs/triples learned. Most used first; the number is how often you typed it.</string>
     <string name="plinthscapes_my_typing_empty">Nothing learned yet. Type for a while and come back.</string>
-    <string name="plinthscapes_forget_word">Forget</string>
+    <string name="plinthscapes_forget_word">Stop suggesting</string>
     <string name="plinthscapes_close">Close</string>
     <string name="plinthscapes_save">Save</string>
     <string name="plinthscapes_snippets">Saved snippets</string>
@@ -1334,19 +1337,21 @@ New dictionary:
     <string name="plinthscapes_backup">Back up what I learned</string>
     <string name="plinthscapes_backup_summary">Saves the learned words, typing journal and snippets to a file locked with your password, for a new phone or a reinstall</string>
     <string name="plinthscapes_restore">Restore from a backup</string>
-    <string name="plinthscapes_restore_summary">Replaces what is learned now with a backup file (needs its password)</string>
-    <string name="plinthscapes_password_help">At least 6 characters. Without this password the backup cannot be opened, so keep it safe.</string>
+    <string name="plinthscapes_restore_summary">Brings back the learned words from a backup file (needs its password). Its typing journal is added to this phone\'s journal; nothing already on the phone is deleted.</string>
+    <string name="plinthscapes_password_help">At least 8 characters; a few words together is best. Without this password the backup cannot be opened, so keep it safe.</string>
     <string name="plinthscapes_backup_done">Backup saved</string>
+    <string name="plinthscapes_backup_working">Saving the backup in the background…</string>
+    <string name="plinthscapes_restore_working">Reading the backup in the background…</string>
     <string name="plinthscapes_backup_failed">Could not save the backup</string>
     <string name="plinthscapes_restore_done">Backup restored</string>
     <string name="plinthscapes_restore_failed">Could not read that backup file</string>
     <string name="plinthscapes_restore_wrong_password">Wrong password, nothing was changed</string>
-    <string name="plinthscapes_memory_not_ready">Open the keyboard once after unlocking the phone, then try again</string>
+    <string name="plinthscapes_memory_not_ready">The keyboard\'s memory is not ready (it opens after the phone is unlocked, or it could not be opened: see "Forget everything learned"). Open the keyboard once, then try again.</string>
     <string name="plinthscapes_journal_paused">Pause the typing journal</string>
-    <string name="plinthscapes_journal_paused_summary">While paused, nothing new is added to the journal (the keyboard still suggests from what it learned)</string>
+    <string name="plinthscapes_journal_paused_summary">While paused, nothing new is added to the journal. The keyboard still learns and suggests, but what it learns meanwhile cannot be rebuilt from the journal later.</string>
     <string name="plinthscapes_nightly_backup">Nightly backup folder</string>
     <string name="plinthscapes_nightly_backup_off">⚠ Not set up: everything learned is only on this phone. Pick a folder (for example one Syncthing copies to the mini PC) and a password; a locked copy is saved there every night while charging. Keeps 30 daily and 12 monthly copies.</string>
-    <string name="plinthscapes_nightly_backup_on">On. Last copy: %1$s. Tap to run the nightly care now, or long-press settings to change.</string>
+    <string name="plinthscapes_nightly_backup_on">On. Last copy: %1$s. Tap to run the nightly care now, change the folder or password, or turn it off. Runs when the phone is charging and idle, so some nights may be missed.</string>
     <string name="plinthscapes_nightly_backup_change">Change folder or password</string>
     <string name="plinthscapes_nightly_backup_now">Run now</string>
     <string name="plinthscapes_nightly_backup_off_button">Turn off</string>
@@ -1364,6 +1369,6 @@ New dictionary:
     <string name="plinthscapes_tanglish">Tanglish words</string>
     <string name="plinthscapes_tanglish_summary">Suggest common Tanglish words (Tamil in English letters, e.g. romba, seri, varen) and never autocorrect them into English. Your own spelling wins.</string>
     <string name="plinthscapes_never_learn">Never learn in these apps</string>
-    <string name="plinthscapes_never_learn_summary">Banking and payment apps are already skipped. Add more apps here.</string>
+    <string name="plinthscapes_never_learn_summary">A built-in list of common banking and payment apps is already skipped. Add any others here.</string>
     <string name="plinthscapes_never_learn_help">One app package name per line, e.g. com.example.app (find it in the app\'s Play Store link after id=). Nothing typed in these apps is learned or recorded.</string>
 </resources>
