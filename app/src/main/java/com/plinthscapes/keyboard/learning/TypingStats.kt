@@ -46,12 +46,17 @@ class WeekStats(val weekStart: LocalDate) {
 
 class TypingStats(private val zone: ZoneId = ZoneId.systemDefault()) {
     private val weeks = java.util.TreeMap<LocalDate, WeekStats>()
+    /** Words committed per day, last [DAYS_KEPT] days (for the bar chart on the stats screen). */
+    private val days = java.util.TreeMap<LocalDate, Long>()
 
     @Synchronized
     fun record(e: JournalEvent) {
         val w = weeks.getOrPut(weekOf(e.seconds)) { WeekStats(weekOf(e.seconds)) }
         when (e.type) {
             JournalEvent.COMMIT -> {
+                val d = dayOf(e.seconds)
+                days[d] = (days[d] ?: 0L) + 1
+                while (days.size > DAYS_KEPT) days.pollFirstEntry()
                 w.commits++
                 w.letters += e.word.length + 1
                 when (e.method) {
@@ -75,13 +80,47 @@ class TypingStats(private val zone: ZoneId = ZoneId.systemDefault()) {
     fun latest(n: Int): List<WeekStats> = weeks.values.toList().takeLast(n).reversed()
 
     @Synchronized
-    fun encode(): String = weeks.values.joinToString("\n") { it.encode() }
+    fun hasDays(): Boolean = days.isNotEmpty()
+
+    /**
+     * Fill the day counts from the journal (once, after updating from a version without them). A day already counted
+     * live keeps the larger of the two numbers, so nothing is counted twice.
+     */
+    @Synchronized
+    fun mergeDays(fromJournal: Map<LocalDate, Long>) {
+        fromJournal.forEach { (d, c) -> days[d] = maxOf(days[d] ?: 0L, c) }
+        while (days.size > DAYS_KEPT) days.pollFirstEntry()
+    }
+
+    /** Counts the committed words per day in [events] (helper for [mergeDays]). */
+    fun countDays(events: List<JournalEvent>, into: MutableMap<LocalDate, Long>) {
+        events.forEach { if (it.type == JournalEvent.COMMIT) { val d = dayOf(it.seconds); into[d] = (into[d] ?: 0L) + 1 } }
+    }
+
+    /** Words typed on each of the last [n] days, oldest first (days without typing are 0). */
+    @Synchronized
+    fun lastDays(n: Int, today: LocalDate = LocalDate.now(zone)): List<Pair<LocalDate, Long>> =
+        (n - 1 downTo 0).map { today.minusDays(it.toLong()) }.map { it to (days[it] ?: 0L) }
+
+    @Synchronized
+    fun encode(): String = (weeks.values.map { it.encode() } + days.map { (d, c) -> "d,$d,$c" }).joinToString("\n")
 
     @Synchronized
     fun decode(text: String?) {
         weeks.clear()
-        text?.lines()?.mapNotNull { WeekStats.decode(it) }?.forEach { weeks[it.weekStart] = it }
+        days.clear()
+        text?.lines()?.forEach { line ->
+            if (line.startsWith("d,")) try {
+                val v = line.split(',')
+                days[LocalDate.parse(v[1])] = v[2].toLong()
+            } catch (e: Exception) { }
+            else WeekStats.decode(line)?.let { weeks[it.weekStart] = it }
+        }
     }
+
+    private fun dayOf(seconds: Long): LocalDate = Instant.ofEpochSecond(seconds).atZone(zone).toLocalDate()
+
+    companion object { const val DAYS_KEPT = 60 }
 
     private fun weekOf(seconds: Long): LocalDate =
         Instant.ofEpochSecond(seconds).atZone(zone).toLocalDate().with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))

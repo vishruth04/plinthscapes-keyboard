@@ -113,6 +113,8 @@ fun TextCorrectionScreen(
         if (prefs.getBoolean(Settings.PREF_KEY_USE_PERSONALIZED_DICTS, Defaults.PREF_KEY_USE_PERSONALIZED_DICTS))
             PREF_PLINTHSCAPES_MY_TYPING else null,
         if (prefs.getBoolean(Settings.PREF_KEY_USE_PERSONALIZED_DICTS, Defaults.PREF_KEY_USE_PERSONALIZED_DICTS))
+            helium314.keyboard.keyboard.PersonalTaps.PREF_TAP_MODEL else null,
+        if (prefs.getBoolean(Settings.PREF_KEY_USE_PERSONALIZED_DICTS, Defaults.PREF_KEY_USE_PERSONALIZED_DICTS))
             PREF_CLEAR_PLINTHSCAPES_MEMORY else null,
         SmartChipSuggestions.PREF_SMART_CHIPS,
         SmartChipSuggestions.PREF_SNIPPETS,
@@ -267,9 +269,15 @@ fun createCorrectionSettings(context: Context) = listOf(
         SwitchPreference(it, PlinthscapesLearning.DEFAULT_ENABLED)
     },
     Setting(context, PREF_PLINTHSCAPES_MY_TYPING, R.string.plinthscapes_my_typing, R.string.plinthscapes_my_typing_summary) { setting ->
-        var show by rememberSaveable { mutableStateOf(false) }
-        Preference(name = setting.title, description = setting.description, onClick = { show = true })
-        if (show) MyTypingDialog(onDismiss = { show = false })
+        Preference(name = setting.title, description = setting.description,
+            onClick = { SettingsDestination.navigateTo(SettingsDestination.MyTyping) }) { NextScreenIcon() }
+    },
+    Setting(context, helium314.keyboard.keyboard.PersonalTaps.PREF_TAP_MODEL, R.string.plinthscapes_tap_model) { setting ->
+        val taps = if (PlinthscapesLearning.isReady) PlinthscapesLearning.taps.tapsLearned() else 0L
+        val shift = if (PlinthscapesLearning.isReady) PlinthscapesLearning.taps.largestShift() else 0.0
+        SwitchPreference(name = setting.title, key = setting.key, default = helium314.keyboard.keyboard.PersonalTaps.DEFAULT_TAP_MODEL,
+            description = if (taps < com.plinthscapes.keyboard.learning.TapModel.START_AT) stringResource(R.string.plinthscapes_tap_model_summary_new)
+                else stringResource(R.string.plinthscapes_tap_model_summary, taps, Math.round(shift * 100)))
     },
     Setting(context, SmartChipSuggestions.PREF_SMART_CHIPS, R.string.plinthscapes_smart_chips, R.string.plinthscapes_smart_chips_summary) {
         SwitchPreference(it, true)
@@ -410,29 +418,6 @@ private const val PREF_PLINTHSCAPES_MY_TYPING = "plinthscapes_my_typing"
 private const val PREF_PLINTHSCAPES_BACKUP = "plinthscapes_backup"
 private const val PREF_PLINTHSCAPES_TANGLISH = "plinthscapes_tanglish"
 private const val PREF_PLINTHSCAPES_RESTORE = "plinthscapes_restore"
-@Composable
-private fun HowItsDoing() {
-    val ctx = LocalContext.current
-    fun pct(v: Double) = if (v.isNaN()) "–" else "${Math.round(v * 100)}%"
-    Column(Modifier.padding(bottom = 12.dp)) {
-        Text(stringResource(R.string.plinthscapes_how_its_doing), style = MaterialTheme.typography.titleSmall)
-        Text(stringResource(R.string.plinthscapes_how_header), style = MaterialTheme.typography.bodySmall)
-        PlinthscapesLearning.stats.latest(6).forEach { w ->
-            Text("${w.weekStart} · ${pct(w.keystrokesSaved)} · ${pct(w.suggestionTaken)} · ${pct(w.firstSuggestionRight)} · ${pct(w.autocorrectUndone)} · ${pct(w.swipeFirstRight)}",
-                style = MaterialTheme.typography.bodySmall)
-        }
-        val j = PlinthscapesLearning.journal()
-        if (j != null) Text(stringResource(R.string.plinthscapes_journal_size, j.months().size,
-            android.text.format.Formatter.formatShortFileSize(ctx, j.sizeBytes()), PlinthscapesLearning.memory.archivedCount),
-            style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp))
-        Text(stringResource(R.string.plinthscapes_self_tuning), style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 8.dp))
-        NightlyLog.read(ctx).take(6).forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
-        TextButton(onClick = {
-            toast(ctx, if (PlinthscapesLearning.undoLastTuning(ctx)) R.string.plinthscapes_undo_tuning_done else R.string.plinthscapes_undo_tuning_none)
-        }) { Text(stringResource(R.string.plinthscapes_undo_tuning)) }
-    }
-}
-
 @Composable
 private fun NightlyBackupPreference(setting: Setting) {
     val ctx = LocalContext.current
@@ -612,35 +597,3 @@ private fun RestorePreference(setting: Setting) {
     }
 }
 
-/** "My typing": the words the keyboard has learned, most used first, each with a button to forget it. */
-@Composable
-private fun MyTypingDialog(onDismiss: () -> Unit) {
-    val now = PlinthscapesLearning.nowSeconds()
-    var words by remember { mutableStateOf(PlinthscapesLearning.memory.topWords(now, 300)) }
-    ConfirmationDialog(
-        onDismissRequest = onDismiss,
-        onConfirmed = onDismiss,
-        confirmButtonText = stringResource(R.string.plinthscapes_close),
-        title = { Text(stringResource(R.string.plinthscapes_my_typing)) },
-        content = {
-            LazyColumn(Modifier.heightIn(max = 480.dp)) {
-                item { HowItsDoing() }
-                if (words.isEmpty()) item { Text(stringResource(R.string.plinthscapes_my_typing_empty)) }
-                item {
-                    Text(stringResource(R.string.plinthscapes_my_typing_header, PlinthscapesLearning.memory.wordCount,
-                        PlinthscapesLearning.memory.sequenceCount), style = MaterialTheme.typography.bodySmall)
-                }
-                items(words, key = { it.first }) { (word, uses) ->
-                    Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(word, Modifier.weight(1f))
-                        Text(uses.toString(), style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 8.dp))
-                        TextButton(onClick = {
-                            helium314.keyboard.latin.MemorySuggestions.blockWord(word)
-                            words = words.filter { it.first != word }
-                        }) { Text(stringResource(R.string.plinthscapes_forget_word)) }
-                    }
-                }
-            }
-        },
-    )
-}

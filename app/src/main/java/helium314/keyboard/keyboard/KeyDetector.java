@@ -81,7 +81,21 @@ public class KeyDetector {
         }
         final int touchX = getTouchX(x);
         final int touchY = getTouchY(y);
+        final Key plain = detectAt(touchX, touchY);
+        // Plinthscapes: read the tap where this user's thumb usually means it (personal tap model), but only to choose
+        // between letters: a tap on space, shift, delete etc. is never moved onto a letter, nor a letter onto them
+        final int[] shift = PersonalTaps.shift(mKeyboard, touchX, touchY);
+        if (shift == null || plain == null || !isLetter(plain)) return plain;
+        final Key personal = detectAt(touchX + shift[0], touchY + shift[1]);
+        return personal != null && isLetter(personal) ? personal : plain;
+    }
 
+    private static boolean isLetter(final Key key) {
+        final int code = key.getCode();
+        return code > 0 && Character.isLetter(code);
+    }
+
+    private Key detectAt(final int touchX, final int touchY) {
         int minDistance = Integer.MAX_VALUE;
         Key primaryKey = null;
         for (final Key key: mKeyboard.getNearestKeys(touchX, touchY)) {

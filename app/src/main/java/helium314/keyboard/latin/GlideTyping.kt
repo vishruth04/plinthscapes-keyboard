@@ -129,6 +129,7 @@ object GlideTyping {
             .sortedByDescending { it.score }.take(12)
         if (results.isEmpty()) return emptyList()
         // for the typing journal: what was on offer and why, so the nightly tuning can re-weigh it
+        helium314.keyboard.keyboard.PersonalTaps.reset()
         MemorySuggestions.lastSwipe = MemorySuggestions.Swipe(results.take(8).map {
             com.plinthscapes.keyboard.learning.JournalCandidate(it.word, it.score, it.shape.toFloat(), it.location.toFloat(),
                 it.freq.toFloat(), it.ends.toFloat(), it.prior.toFloat())
