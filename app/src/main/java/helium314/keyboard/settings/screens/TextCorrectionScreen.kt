@@ -307,14 +307,17 @@ fun createCorrectionSettings(context: Context) = listOf(
         val ctx = LocalContext.current
         Preference(
             name = setting.title,
-            description = stringResource(R.string.plinthscapes_memory_clear_summary, words, phrases),
+            description = PlinthscapesLearning.problem?.let { stringResource(R.string.plinthscapes_memory_problem, it) }
+                ?: stringResource(R.string.plinthscapes_memory_clear_summary, words, phrases),
             onClick = { showConfirmDialog = true }
         )
         if (showConfirmDialog) {
             ConfirmationDialog(
                 onDismissRequest = { showConfirmDialog = false },
                 onConfirmed = {
-                    PlinthscapesLearning.clearAll(ctx)
+                    helium314.keyboard.latin.MemorySuggestions.forgetEverything(ctx) { ok ->
+                        toast(ctx, if (ok) R.string.plinthscapes_memory_cleared else R.string.plinthscapes_memory_clear_failed)
+                    }
                     words = 0
                     phrases = 0
                 },
@@ -555,15 +558,18 @@ private fun BackupPreference(setting: Setting) {
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
         val pw = password ?: return@rememberLauncherForActivityResult
         password = null
-        if (uri == null) return@rememberLauncherForActivityResult
-        try {
-            val snippets = ctx.prefs().getString(SmartChipSuggestions.PREF_SNIPPETS, "") ?: ""
-            ctx.contentResolver.openOutputStream(uri)!!.use { PlinthscapesBackup.write(PlinthscapesLearning.memory, snippets, pw, it, NightlyBackup.extras(ctx)) }
-            toast(ctx, R.string.plinthscapes_backup_done)
-        } catch (e: Exception) {
-            Log.w("PlinthscapesBackup", "backup failed", e)
-            toast(ctx, R.string.plinthscapes_backup_failed)
-        } finally { pw.fill(' ') }
+        if (uri == null) { pw.fill(' '); return@rememberLauncherForActivityResult }
+        val snippets = ctx.prefs().getString(SmartChipSuggestions.PREF_SNIPPETS, "") ?: ""
+        toast(ctx, R.string.plinthscapes_backup_working)
+        // the heavy work (password check, encryption, writing) runs in the background; the message comes when it is done
+        PlinthscapesLearning.backupAsync(ctx, { ctx.contentResolver.openOutputStream(uri)!! }, pw, snippets) { err ->
+            if (err == null) toast(ctx, R.string.plinthscapes_backup_done)
+            else {
+                Log.w("PlinthscapesBackup", "backup failed", err)
+                runCatching { android.provider.DocumentsContract.deleteDocument(ctx.contentResolver, uri) }
+                toast(ctx, R.string.plinthscapes_backup_failed)
+            }
+        }
     }
     Preference(name = setting.title, description = setting.description, onClick = {
         if (!PlinthscapesLearning.isReady) toast(ctx, R.string.plinthscapes_memory_not_ready) else askPassword = true
@@ -585,20 +591,24 @@ private fun RestorePreference(setting: Setting) {
     val uri = file
     if (uri != null) PasswordDialog(R.string.plinthscapes_restore, onDismiss = { file = null }) { pw ->
         file = null
-        try {
-            val contents = ctx.contentResolver.openInputStream(uri)!!.use { PlinthscapesBackup.readAll(it, pw, PlinthscapesLearning.memory) }
-            val snippets = contents.snippets.substringBefore(TAMIL_SECTION) // backups from 0.3 may carry an old Tamil section
-            val journal = PlinthscapesLearning.journal() ?: JournalStore(ctx)
-            contents.extras.forEach { (name, bytes) -> if (name.startsWith("journal/")) journal.importPlain(name.removePrefix("journal/"), bytes) }
-            if (snippets.isNotBlank()) ctx.prefs().edit { putString(SmartChipSuggestions.PREF_SNIPPETS, snippets) }
-            PlinthscapesLearning.forceSave()
-            toast(ctx, R.string.plinthscapes_restore_done)
-        } catch (e: PlinthscapesBackup.WrongPassword) {
-            toast(ctx, R.string.plinthscapes_restore_wrong_password)
-        } catch (e: Exception) {
-            Log.w("PlinthscapesBackup", "restore failed", e)
-            toast(ctx, R.string.plinthscapes_restore_failed)
-        } finally { pw.fill(' ') }
+        toast(ctx, R.string.plinthscapes_restore_working)
+        // read and checked in the background; the memory is only replaced once the whole file has been read correctly
+        PlinthscapesLearning.restoreAsync(ctx, { ctx.contentResolver.openInputStream(uri)!! }, pw) { result, err ->
+            when {
+                result != null -> {
+                    // backups from 0.3 may carry an old Tamil section; a backup without snippets keeps the current ones
+                    val snippets = result.snippets?.substringBefore(TAMIL_SECTION)
+                    if (!snippets.isNullOrBlank()) ctx.prefs().edit { putString(SmartChipSuggestions.PREF_SNIPPETS, snippets) }
+                    helium314.keyboard.latin.MemorySuggestions.onMemoryReplaced()
+                    toast(ctx, R.string.plinthscapes_restore_done)
+                }
+                err is PlinthscapesBackup.WrongPassword -> toast(ctx, R.string.plinthscapes_restore_wrong_password)
+                else -> {
+                    Log.w("PlinthscapesBackup", "restore failed", err)
+                    toast(ctx, R.string.plinthscapes_restore_failed)
+                }
+            }
+        }
     }
 }
 
@@ -625,8 +635,7 @@ private fun MyTypingDialog(onDismiss: () -> Unit) {
                         Text(word, Modifier.weight(1f))
                         Text(uses.toString(), style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 8.dp))
                         TextButton(onClick = {
-                            PlinthscapesLearning.memory.setBlocked(word, true)
-                            PlinthscapesLearning.scheduleSave()
+                            helium314.keyboard.latin.MemorySuggestions.blockWord(word)
                             words = words.filter { it.first != word }
                         }) { Text(stringResource(R.string.plinthscapes_forget_word)) }
                     }

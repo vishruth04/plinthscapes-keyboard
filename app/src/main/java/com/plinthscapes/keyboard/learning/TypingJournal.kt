@@ -36,11 +36,21 @@ class JournalEvent(
     /** Index of [word] among [candidates], or -1. */
     val chosenIndex: Int = -1,
     val candidates: List<JournalCandidate> = emptyList(),
+    /**
+     * Running number of the event (from 0.7.1; 0 in older events). The memory file stores the last number it
+     * already includes, so after a crash exactly the later events are learned again, never twice, never skipped.
+     */
+    val seq: Long = 0,
 ) {
+    fun withSeq(n: Long) = JournalEvent(seconds, type, group, context, word, typed, method, startOfSentence, chosenIndex, candidates, n)
+
     companion object {
         const val COMMIT = 1
         const val UNDO = 2
         const val DELETE = 3
+        /** The user chose "stop suggesting this word" (word) or took that back (UNBLOCK). */
+        const val BLOCK = 4
+        const val UNBLOCK = 5
 
         const val METHOD_TYPED = 0
         const val METHOD_PICKED = 1
@@ -50,12 +60,14 @@ class JournalEvent(
 }
 
 object JournalCodec {
-    private const val EVENT_VERSION = 1
+    /** 2 = with the running number (0.7.1). */
+    private const val EVENT_VERSION = 2
 
     fun write(events: List<JournalEvent>, out: DataOutputStream) {
         out.writeByte(EVENT_VERSION)
         out.writeInt(events.size)
         for (e in events) {
+            out.writeLong(e.seq)
             out.writeLong(e.seconds); out.writeByte(e.type); out.writeByte(e.group)
             out.writeByte(e.context.size); e.context.forEach { out.writeUTF(it) }
             out.writeUTF(e.word); out.writeUTF(e.typed); out.writeByte(e.method); out.writeBoolean(e.startOfSentence)
@@ -70,18 +82,24 @@ object JournalCodec {
 
     fun read(input: DataInputStream): List<JournalEvent> {
         val v = input.readByte().toInt()
-        if (v > EVENT_VERSION) throw IOException("journal events from a newer version ($v)")
+        if (v < 1 || v > EVENT_VERSION) throw IOException("journal events from an unknown version ($v)")
         val n = input.readInt()
+        if (n < 0 || n > 1_000_000) throw IOException("bad journal event count")
         val out = ArrayList<JournalEvent>(n)
         repeat(n) {
+            val seq = if (v >= 2) input.readLong() else 0L
             val seconds = input.readLong(); val type = input.readByte().toInt(); val group = input.readByte().toInt()
-            val context = List(input.readByte().toInt()) { input.readUTF() }
+            val nContext = input.readByte().toInt()
+            if (nContext !in 0..3) throw IOException("bad journal event")
+            val context = List(nContext) { input.readUTF() }
             val word = input.readUTF(); val typed = input.readUTF(); val method = input.readByte().toInt()
             val sos = input.readBoolean(); val chosen = input.readShort().toInt()
-            val cands = List(input.readByte().toInt()) {
+            val nCands = input.readByte().toInt()
+            if (nCands !in 0..32) throw IOException("bad journal event")
+            val cands = List(nCands) {
                 JournalCandidate(input.readUTF(), input.readDouble(), input.readFloat(), input.readFloat(), input.readFloat(), input.readFloat(), input.readFloat())
             }
-            out += JournalEvent(seconds, type, group, context, word, typed, method, sos, chosen, cands)
+            out += JournalEvent(seconds, type, group, context, word, typed, method, sos, chosen, cands, seq)
         }
         return out
     }
@@ -98,11 +116,16 @@ object JournalPrivacy {
         "com.zerodha.kite3", "com.nextbillion.groww", "com.dreamplug.androidapp", "com.mobikwik_new",
     )
 
-    private val digits = Regex("\\d{4,}")
+    private val digits = Regex("\\p{Nd}{4,}")
+    /** Numbers written in groups, e.g. "12-34-56-78" or "98 765 43210": 6+ digits in all. */
+    private val groupedDigits = Regex("\\p{Nd}(?:[ \\-]?\\p{Nd}){5,}")
     private val handles = Regex("[\\w.+-]+@[\\w.-]+")
 
-    /** Long digit runs (phone, account, card, Aadhaar numbers, OTPs) become "#"; emails and UPI IDs become "@". */
-    fun mask(text: String): String = digits.replace(handles.replace(text, "@"), "#")
+    /**
+     * Long digit runs (phone, account, card, Aadhaar numbers, OTPs), also when written in groups, become "#";
+     * emails and UPI IDs become "@". A heuristic, not a guarantee: the never-learn app list is the main protection.
+     */
+    fun mask(text: String): String = digits.replace(groupedDigits.replace(handles.replace(text, "@"), "#"), "#")
 
     /** Apps the owner added in settings (one package name per line), on top of [neverRecord]. */
     @Volatile var extraNeverRecord: Set<String> = emptySet()
@@ -121,6 +144,8 @@ object JournalReplay {
             }
             JournalEvent.UNDO -> memory.onCorrectionUndone(e.typed, e.word, e.seconds)
             JournalEvent.DELETE -> memory.onWordDeleted(e.word, e.seconds)
+            JournalEvent.BLOCK -> memory.setBlocked(e.word, true)
+            JournalEvent.UNBLOCK -> memory.setBlocked(e.word, false)
         }
     }
 }

@@ -20,16 +20,18 @@ object ReplayBench {
     fun run(events: List<JournalEvent>, params: RankingParams = RankingParams(), memory: PersonalMemory = PersonalMemory()): BenchReport {
         memory.params = params
         var words = 0; var offered = 0; var top1 = 0; var top3 = 0; var typed = 0L; var saved = 0L
-        for (e in events.sortedBy { it.seconds }) {
+        val sorted = events.sortedBy { it.seconds }
+        val intended = SelfTuner.intendedWords(sorted)
+        for (e in sorted) {
             if (e.type == JournalEvent.COMMIT) {
                 words++
                 typed += e.word.length + 1
-                val target = PersonalMemory.keyOf(e.word)
+                val target = PersonalMemory.keyOf(intended[e] ?: e.word)
                 if (e.candidates.size >= 2 && e.method != JournalEvent.METHOD_SWIPED && e.candidates.any { PersonalMemory.keyOf(it.word) == target }) {
                     offered++
                     val group = AppGroup.entries.getOrElse(e.group) { AppGroup.OTHER }
                     val ranked = e.candidates.sortedByDescending {
-                        it.base * memory.multiplier(it.word, e.typed, e.context.getOrNull(0), e.context.getOrNull(1), group, e.seconds, e.context.getOrNull(2))
+                        PersonalMemory.adjustScore(it.base, memory.multiplier(it.word, e.typed, e.context.getOrNull(0), e.context.getOrNull(1), group, e.seconds, e.context.getOrNull(2)))
                     }
                     val rank = ranked.indexOfFirst { PersonalMemory.keyOf(it.word) == target }
                     if (rank == 0) top1++

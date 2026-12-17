@@ -47,8 +47,10 @@ class PersonalMemoryTest {
     @Test fun `learns what comes next`() {
         val m = PersonalMemory()
         repeat(3) { m.type("site visit tomorrow") }
-        m.type("site office")
+        m.type("site offise") // a one-off typo is never predicted
+        repeat(2) { m.type("site office") }
         val next = m.nextWords("site", null, AppGroup.CHAT, t0, 3).map { it.word }
+        assertTrue("offise" !in next)
         assertEquals("visit", next.first())
         assertTrue("office" in next)
         val afterTwo = m.nextWords("visit", "site", AppGroup.CHAT, t0, 3).map { it.word }

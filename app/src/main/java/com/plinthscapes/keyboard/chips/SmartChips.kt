@@ -147,14 +147,15 @@ object SmartChips {
     // ---------------- numbers and calculations ----------------
     private fun numberChips(raw: String): List<Chip>? {
         // the expression: digits, operators and brackets at the end of the text (letters only as "x" between numbers)
-        val exprMatch = Regex("""[₹(]*\s*\d[\d.,+\-*/x×÷%()₹ ]*$""").find(raw) ?: return null
+        // a leading minus or decimal point belongs to the number ("-5*2=", ".5*2="), but not a hyphen inside a word ("Room-12")
+        val exprMatch = Regex("""[₹(]*\s*(?:(?<![\p{L}\p{N}])(?:-\.?|\.))?\d[\d.,+\-*/xX×÷%()₹ ]*$""").find(raw) ?: return null
         var expr = exprMatch.value
         val exprStart = exprMatch.range.first + (expr.length - expr.trimStart().length)
         // "rs" / "rs." before the amount marks it as money too
         val before = raw.substring(0, exprStart).trimEnd().lowercase(Locale.ROOT)
         val money = expr.contains('₹') || before.endsWith("rs") || before.endsWith("rs.") || before.endsWith("inr")
         expr = expr.trim()
-        val hasOperator = Regex("""\d\s*[)%]?\s*[+\-*/x×÷]\s*[(₹]*\s*\d""").containsMatchIn(expr) || expr.contains('%')
+        val hasOperator = Regex("""\d\s*[)%]?\s*[+\-*/xX×÷]\s*[(₹]*\s*[.]?\d""").containsMatchIn(expr) || expr.contains('%')
         val value = Calc(expr.replace("₹", "")).parse() ?: return null
         if (value.isNaN() || value.isInfinite() || abs(value) >= 1e15) return null
         val decimals = if (abs(value - Math.round(value)) < 1e-9) 0 else 2

@@ -99,7 +99,7 @@ data class RankingParams(
     }
 }
 
-/** A word moved out of the active memory by the size limit; brought back with its history if used again. */
+/** A word moved out of the active memory by the size limit; if used again it comes back with its total count and spelling. */
 class ArchivedWord(val display: String, val total: Int, val lastSeconds: Long)
 
 class PersonalMemory(
@@ -133,11 +133,19 @@ class PersonalMemory(
 
     @Volatile var params = RankingParams()
 
-    private class Recent(val key: String, val seqKeys: List<String>, val ctxKeys: List<String>, val seconds: Long)
+    private class Recent(val key: String, val seqKeys: List<String>, val ctxKeys: List<String>, val seconds: Long,
+                         val group: Int, val capitalised: Boolean, val lower: Boolean)
     private val recent = ArrayDeque<Recent>()
 
     @Volatile var changeCount = 0L
         private set
+
+    /** Goes up whenever a word is blocked/unblocked or everything is replaced, so caches (swipe) rebuild at once. */
+    @Volatile var blockGeneration = 0L
+        private set
+
+    /** Kneser-Ney back-off mass per context, kept for a minute (one key press asks for the same contexts many times). */
+    private val backoffCache = HashMap<String, DoubleArray>()
 
     val wordCount: Int @Synchronized get() = words.size
     val sequenceCount: Int @Synchronized get() = sequences.size
@@ -160,9 +168,10 @@ class PersonalMemory(
         entry.uses.add(1.0, nowSeconds, halfLifeSeconds)
         entry.total++
         entry.perGroup[group.ordinal]++
+        var capitalised = false; var lower = false
         if (!startOfSentence) {
-            if (clean[0].isUpperCase() && clean.drop(1).any { it.isLowerCase() }) entry.capitalisedMidSentence++
-            else if (clean == clean.lowercase(Locale.ROOT)) entry.lowerMidSentence++
+            if (clean[0].isUpperCase() && clean.drop(1).any { it.isLowerCase() }) { entry.capitalisedMidSentence++; capitalised = true }
+            else if (clean == clean.lowercase(Locale.ROOT)) { entry.lowerMidSentence++; lower = true }
         }
         entry.display = when {
             entry.capitalisedMidSentence > entry.lowerMidSentence -> clean.replaceFirstChar { it.uppercaseChar() }
@@ -188,9 +197,9 @@ class PersonalMemory(
             if (s == null) { sequences[k] = Strength().also { it.add(1.0, nowSeconds, halfLifeSeconds) }; typeAdded(k) }
             else s.add(1.0, nowSeconds, halfLifeSeconds)
         }
-        ctxKeys.forEach { followTotals.getOrPut(it) { Strength() }.add(1.0, nowSeconds, halfLifeSeconds) }
+        ctxKeys.forEach { followTotals.getOrPut(it) { Strength() }.add(1.0, nowSeconds, halfLifeSeconds); backoffCache.remove(it) }
 
-        recent.addLast(Recent(key, seqKeys, ctxKeys, nowSeconds))
+        recent.addLast(Recent(key, seqKeys, ctxKeys, nowSeconds, group.ordinal, capitalised, lower))
         while (recent.size > 30) recent.removeFirst()
         changeCount++
         // normal clean-up runs when the keyboard closes (pruneIfNeeded); this is only a safety net
@@ -242,8 +251,12 @@ class PersonalMemory(
         words[key]?.let { e ->
             e.uses.add(-1.0, nowSeconds, halfLifeSeconds)
             e.total = max(0, e.total - 1)
-            if (e.total == 0 && e.picks.value <= 0.0) removeWord(key)
+            if (r.group in e.perGroup.indices) e.perGroup[r.group] = max(0, e.perGroup[r.group] - 1)
+            if (r.capitalised) e.capitalisedMidSentence = max(0, e.capitalisedMidSentence - 1)
+            if (r.lower) e.lowerMidSentence = max(0, e.lowerMidSentence - 1)
+            if (e.total == 0 && e.picks.value <= 0.0 && !e.blocked) removeWord(key)
         }
+        r.ctxKeys.forEach { backoffCache.remove(it) }
         r.seqKeys.forEach { k -> sequences[k]?.let { s -> s.add(-1.0, nowSeconds, halfLifeSeconds); if (s.value <= 0.01) { sequences.remove(k); typeRemoved(k) } } }
         r.ctxKeys.forEach { k -> followTotals[k]?.let { s -> s.add(-1.0, nowSeconds, halfLifeSeconds); if (s.value <= 0.01) followTotals.remove(k) } }
         return true
@@ -254,6 +267,7 @@ class PersonalMemory(
         val clean = cleanWord(word) ?: return
         entryFor(keyOf(clean), clean).blocked = blocked
         changeCount++
+        blockGeneration++
     }
 
     /** Marks the memory as changed so it is saved (e.g. after a restore). */
@@ -264,8 +278,14 @@ class PersonalMemory(
     fun clear() {
         words.clear(); sequences.clear(); followTotals.clear(); corrections.clear(); recent.clear(); archive.clear()
         followTypes.clear(); precedeTypes.clear(); bigramTypes = 0; sortedKeys.clear(); followers.clear()
+        backoffCache.clear()
         changeCount++
+        blockGeneration++
     }
+
+    /** Newest time anything was learned (seconds), or 0 for an empty memory. */
+    @Synchronized
+    fun latestSeconds(): Long = words.values.maxOfOrNull { maxOf(it.uses.lastSeconds, it.picks.lastSeconds) } ?: 0L
 
     // ------------------------------------------------------------------ using what was learned
 
@@ -340,7 +360,8 @@ class PersonalMemory(
         for (rest in followers[p1] ?: return emptyList()) {
             val s = sequences[p1 + SEP + rest] ?: continue
             val e = words[rest] ?: continue
-            if (e.blocked || s.at(nowSeconds, halfLifeSeconds) < 0.9) continue // seen at least about once recently
+            // a known word (not a one-off typo) seen after prev1 at least about once recently
+            if (e.blocked || e.total < minUsesToSuggest || s.at(nowSeconds, halfLifeSeconds) < 0.9) continue
             out[rest] = score(rest, e, prev1, prev2, group, nowSeconds, prev3)
         }
         return out.entries.sortedByDescending { it.value }.take(limit).map { Ranked(words[it.key]!!.display, it.value) }
@@ -391,8 +412,10 @@ class PersonalMemory(
 
     /**
      * Probability that [key] follows the previous words, 0..1, by interpolated Kneser-Ney:
-     * P(w | ctx) = max(c(ctx w) - D, 0) / c(ctx) + D * N1+(ctx .) / c(ctx) * P(w | shorter ctx),
+     * P(w | ctx) = max(c(ctx w) - D, 0) / c(ctx) + lambda(ctx) * P(w | shorter ctx),
      * bottoming out in the continuation probability N1+(. w) / N1+(. .). Counts are the fading strengths.
+     * lambda(ctx) = 1 - sum over followers of max(c - D, 0) / c(ctx): exactly the mass the discount took away
+     * (faded counts below D give up only what they have; pruned sequences give all theirs), so each level sums to 1.
      * Returns 0 when there is no previous word (no context, no bonus).
      */
     private fun contextProbability(key: String, prev1: String?, prev2: String?, nowSeconds: Long, prev3: String? = null): Double {
@@ -409,12 +432,27 @@ class PersonalMemory(
             val total = followTotals[ctx]?.at(nowSeconds, halfLifeSeconds) ?: 0.0
             if (total <= 0.0) continue
             val c = sequences[ctx + SEP + key]?.at(nowSeconds, halfLifeSeconds) ?: 0.0
-            val types = followTypes[ctx] ?: 0
-            val discount = min(DISCOUNT, total) // never discount more than was seen
-            // back-off weight capped at 1: type counts and faded totals can disagree for old contexts
-            prob = max(c - discount, 0.0) / total + min(1.0, discount * types / total) * prob
+            val kept = keptMass(ctx, p1, nowSeconds)
+            val lambda = (1.0 - kept / total).coerceIn(0.0, 1.0)
+            prob = max(c - DISCOUNT, 0.0) / total + lambda * prob
         }
         return prob.coerceIn(0.0, 1.0)
+    }
+
+    /**
+     * Sum of max(c - D, 0) over the words seen after [ctx]. Words after a longer context are always also seen after
+     * its last word ([last]), so the followers of [last] cover every context level. Cached for a minute.
+     */
+    private fun keptMass(ctx: String, last: String, nowSeconds: Long): Double {
+        backoffCache[ctx]?.let { if (nowSeconds - it[0].toLong() in 0..59) return it[1] }
+        var sum = 0.0
+        followers[last]?.forEach { w ->
+            val c = sequences[ctx + SEP + w]?.at(nowSeconds, halfLifeSeconds) ?: return@forEach
+            if (c > DISCOUNT) sum += c - DISCOUNT
+        }
+        if (backoffCache.size > 4000) backoffCache.clear()
+        backoffCache[ctx] = doubleArrayOf(nowSeconds.toDouble(), sum)
+        return sum
     }
 
     private fun contextOf(seqKey: String): String = seqKey.substringBeforeLast(SEP)
@@ -480,6 +518,7 @@ class PersonalMemory(
             drop.forEach { sequences.remove(it); typeRemoved(it) }
         }
         corrections.entries.removeAll { it.value.at(nowSeconds, rejectHalfLifeSeconds) < 0.05 }
+        backoffCache.clear()
         changeCount++
     }
 
@@ -497,6 +536,14 @@ class PersonalMemory(
             .take(limit).map { it.display to it.total }
 
     // ------------------------------------------------------------------ saving
+
+    /** The whole memory as bytes (not compressed), taken quickly under the lock; compress/encrypt afterwards. */
+    @Synchronized
+    fun snapshotBytes(): ByteArray {
+        val b = java.io.ByteArrayOutputStream(1 shl 16)
+        DataOutputStream(b).use { writeTo(it) }
+        return b.toByteArray()
+    }
 
     @Synchronized
     fun writeTo(out: DataOutputStream) {
@@ -538,6 +585,7 @@ class PersonalMemory(
         }
         rebuildTypeCounts()
         changeCount = 0
+        blockGeneration++
     }
 
     private fun writeStrength(out: DataOutputStream, s: Strength) { out.writeDouble(s.value); out.writeLong(s.lastSeconds) }
@@ -558,6 +606,9 @@ class PersonalMemory(
         private const val DISCOUNT = 0.75
 
         fun keyOf(word: String): String = word.lowercase(Locale.ROOT)
+
+        /** How the keyboard applies a multiplier to a suggestion score (negative scores are divided). Also used by the tuning. */
+        fun adjustScore(score: Double, m: Double): Double = if (score >= 0) score * m else score / m.coerceAtLeast(0.05)
 
         /**
          * Only real words are learned: letters (any script, so Tamil works too), with inner ' - or digits.

@@ -65,6 +65,11 @@ object MemorySuggestions {
 
     private class Shown(val typed: String, val candidates: List<JournalCandidate>, val millis: Long)
     @Volatile private var lastShown: Shown? = null
+    /**
+     * What [apply] computed on this thread; it becomes [lastShown] only when the keyboard's own strip query confirms it
+     * ([confirmShown], from Suggest), so autocorrect's internal look-ups and the spell checker never overwrite it.
+     */
+    private val computed = ThreadLocal<Shown?>()
     @Volatile private var pickedWord: String? = null
     @Volatile private var pickedMillis = 0L
 
@@ -73,6 +78,46 @@ object MemorySuggestions {
 
     /** Called just before a suggestion the user tapped is committed. */
     @JvmStatic fun notePick(word: String) { pickedWord = word; pickedMillis = System.currentTimeMillis() }
+
+    /** The strip query that was just made is what the user sees: keep its offer for the journal. */
+    @JvmStatic fun confirmShown() {
+        val c = computed.get() ?: return
+        computed.set(null)
+        lastShown = c
+        if (c.typed.isNotEmpty()) lastSwipe = null // typing letters after a swipe: that swipe is over
+    }
+
+    /** A new text field (or the same field again): nothing on offer from before may be used. */
+    @JvmStatic fun resetJournalState() {
+        lastShown = null; pickedWord = null; pickedMillis = 0L; lastSwipe = null
+        computed.set(null)
+    }
+
+    /** "Stop suggesting this word": blocks it, journals the choice (so a rebuild keeps it) and refreshes swipe. */
+    fun blockWord(word: String) {
+        synchronized(PlinthscapesLearning.memory) {
+            PlinthscapesLearning.memory.setBlocked(word, true)
+            PlinthscapesLearning.record(JournalEvent(PlinthscapesLearning.nowSeconds(), JournalEvent.BLOCK, AppGroup.OTHER.ordinal,
+                emptyList(), JournalPrivacy.mask(word), ""))
+        }
+        PlinthscapesLearning.scheduleSave()
+    }
+
+    /** Forget everything, then drop every cache built from what was learned. [done] runs on the main thread. */
+    fun forgetEverything(context: android.content.Context, done: (Boolean) -> Unit) {
+        resetJournalState()
+        PlinthscapesLearning.clearAll(context) { ok ->
+            onMemoryReplaced()
+            done(ok)
+        }
+    }
+
+    /** The memory was replaced (restore) or emptied: per-user caches start again. */
+    fun onMemoryReplaced() {
+        resetJournalState()
+        TanglishPack.forgetPreferences()
+        GlideTyping.invalidatePersonal()
+    }
 
     private fun canJournal() = canLearn() && JournalPrivacy.mayRecord(Settings.getValues().mInputAttributes.mTargetApplicationPackageName)
 
@@ -91,11 +136,12 @@ object MemorySuggestions {
         val typed = composedData.mTypedWord
         val (prev1, prev2) = previousWords(ngramContext)
         val prev3 = thirdPreviousWord(ngramContext)
-        if (!composedData.mIsBatchMode && (typed.isNotEmpty() || prev1 != null)) {
-            // the dictionary's own offer before personal re-ranking (also next-word predictions): what the nightly tuning replays
-            lastShown = Shown(typed, results.sortedByDescending { it.mScore }.take(8)
-                .map { JournalCandidate(JournalPrivacy.mask(it.mWord), it.mScore.toDouble()) }, System.currentTimeMillis())
-        }
+        if (!composedData.mIsBatchMode && (typed.isNotEmpty() || prev1 != null) && canJournal()) {
+            // the dictionary's own offer before personal re-ranking (also next-word predictions): what the nightly tuning
+            // replays; only kept where the journal may record, and only once Suggest confirms it was the strip query
+            computed.set(Shown(typed, results.sortedByDescending { it.mScore }.take(8)
+                .map { JournalCandidate(JournalPrivacy.mask(it.mWord), it.mScore.toDouble()) }, System.currentTimeMillis()))
+        } else computed.set(null)
         val group = currentGroup()
         val now = PlinthscapesLearning.nowSeconds()
 
@@ -192,7 +238,7 @@ object MemorySuggestions {
     }
 
     private fun adjust(score: Int, m: Double): Int {
-        val v = if (score >= 0) score * m else score / m.coerceAtLeast(0.05)
+        val v = PersonalMemory.adjustScore(score.toDouble(), m)
         return v.coerceIn(Int.MIN_VALUE.toDouble() + 1, SuggestedWordInfo.MAX_SCORE.toDouble() - 1).toInt()
     }
 
@@ -211,17 +257,26 @@ object MemorySuggestions {
         var prev3 = thirdPreviousWord(ngramContext)
         var startOfSentence = wasAutoCapitalized || ngramContext.isBeginningOfSentenceContext
         val journal = canJournal()
-        for (w in words) {
-            PlinthscapesLearning.memory.learnWord(w, prev1, prev2, group, startOfSentence, now, prev3)
-            TanglishPack.noteUserWord(w)
-            if (journal) recordCommit(w, listOfNotNull(prev1, prev2, prev3), group, startOfSentence, now, words.size == 1)
-            prev3 = prev2; prev2 = prev1; prev1 = w; startOfSentence = false
+        // a tapped two-word phrase arrives as two words: both were picked, not typed
+        val phrasePicked = words.size > 1 && pickedWord?.let { p -> System.currentTimeMillis() - pickedMillis < 10_000 &&
+            PersonalMemory.keyOf(p) == PersonalMemory.keyOf(words.joinToString(" ")) } == true
+        // learning and its journal event go together, so a memory save never falls between them
+        synchronized(PlinthscapesLearning.memory) {
+            for (w in words) {
+                PlinthscapesLearning.memory.learnWord(w, prev1, prev2, group, startOfSentence, now, prev3)
+                if (phrasePicked) PlinthscapesLearning.memory.onPicked(w, now)
+                TanglishPack.noteUserWord(w)
+                if (journal) recordCommit(w, listOfNotNull(prev1, prev2, prev3), group, startOfSentence, now, words.size == 1, phrasePicked)
+                prev3 = prev2; prev2 = prev1; prev1 = w; startOfSentence = false
+            }
         }
+        if (phrasePicked) pickedWord = null
         PlinthscapesLearning.scheduleSave()
     }
 
     /** Works out how the word was entered (typed, picked, autocorrected, swiped) and journals it. */
-    private fun recordCommit(word: String, context: List<String>, group: AppGroup, startOfSentence: Boolean, now: Long, single: Boolean) {
+    private fun recordCommit(word: String, context: List<String>, group: AppGroup, startOfSentence: Boolean, now: Long, single: Boolean,
+                             phrasePicked: Boolean = false) {
         if (PersonalMemory.cleanWord(word) == null) return
         val millis = System.currentTimeMillis()
         val key = PersonalMemory.keyOf(word)
@@ -229,8 +284,10 @@ object MemorySuggestions {
         val swipe = lastSwipe?.takeIf { single && !it.used && millis - it.millis < 20_000 }
         // a next-word prediction (nothing typed) only counts if it was tapped
         val shown = lastShown?.takeIf { single && millis - it.millis < 20_000 && (it.typed.isNotEmpty() || picked) }
-        pickedWord = null
+        if (single) pickedWord = null
         val event = when {
+            phrasePicked -> JournalEvent(now, JournalEvent.COMMIT, group.ordinal, context.map(JournalPrivacy::mask), JournalPrivacy.mask(word), "",
+                JournalEvent.METHOD_PICKED, startOfSentence)
             swipe != null -> {
                 swipe.used = true
                 JournalEvent(now, JournalEvent.COMMIT, group.ordinal, context.map(JournalPrivacy::mask), JournalPrivacy.mask(word), "",
@@ -255,23 +312,28 @@ object MemorySuggestions {
 
     fun onSuggestionPicked(word: String) {
         if (!canLearn() || word.isEmpty()) return
+        if (word.contains(' ')) return // a phrase: its words were counted as picked when committed
         PlinthscapesLearning.memory.onPicked(word, PlinthscapesLearning.nowSeconds())
         PlinthscapesLearning.scheduleSave()
     }
 
     fun onCorrectionUndone(typed: String, corrected: String) {
         if (!canLearn()) return
-        PlinthscapesLearning.memory.onCorrectionUndone(typed, corrected, PlinthscapesLearning.nowSeconds())
-        if (canJournal()) PlinthscapesLearning.record(JournalEvent(PlinthscapesLearning.nowSeconds(), JournalEvent.UNDO,
-            currentGroup().ordinal, emptyList(), JournalPrivacy.mask(corrected), JournalPrivacy.mask(typed)))
+        synchronized(PlinthscapesLearning.memory) {
+            PlinthscapesLearning.memory.onCorrectionUndone(typed, corrected, PlinthscapesLearning.nowSeconds())
+            if (canJournal()) PlinthscapesLearning.record(JournalEvent(PlinthscapesLearning.nowSeconds(), JournalEvent.UNDO,
+                currentGroup().ordinal, emptyList(), JournalPrivacy.mask(corrected), JournalPrivacy.mask(typed)))
+        }
         PlinthscapesLearning.scheduleSave()
     }
 
     fun onWordDeleted(word: String) {
         if (!canLearn()) return
-        PlinthscapesLearning.memory.onWordDeleted(word, PlinthscapesLearning.nowSeconds())
-        if (canJournal()) PlinthscapesLearning.record(JournalEvent(PlinthscapesLearning.nowSeconds(), JournalEvent.DELETE,
-            currentGroup().ordinal, emptyList(), JournalPrivacy.mask(word), ""))
+        synchronized(PlinthscapesLearning.memory) {
+            PlinthscapesLearning.memory.onWordDeleted(word, PlinthscapesLearning.nowSeconds())
+            if (canJournal()) PlinthscapesLearning.record(JournalEvent(PlinthscapesLearning.nowSeconds(), JournalEvent.DELETE,
+                currentGroup().ordinal, emptyList(), JournalPrivacy.mask(word), ""))
+        }
         PlinthscapesLearning.scheduleSave()
     }
 }

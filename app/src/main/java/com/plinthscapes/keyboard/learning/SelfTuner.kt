@@ -5,8 +5,10 @@
  * Pure Kotlin. Replays the journal from the start with a fresh memory, exactly as the keyboard learned it, and at
  * every committed word asks: with these settings, where would the word the user really wanted have ranked among
  * the suggestions that were on offer? Many candidate settings are scored in the same single replay.
- * A new setting is adopted only if it is better on the training weeks AND on the most recent two weeks, which it
- * was not chosen on (a hold-out check). Swipe weights are tuned the same way from the saved swipe score parts.
+ * A new setting is adopted only if it is better on the training weeks AND clearly better on the most recent two weeks,
+ * which it was not chosen on (a hold-out check): word by word, it must win clearly more often than it loses (a sign
+ * test, about 95% sure), not just by a hair. Swipe weights are tuned the same way from the saved swipe score parts.
+ * An autocorrection the user undid counts as "the user wanted what they typed", not as the corrected word.
  */
 package com.plinthscapes.keyboard.learning
 
@@ -28,11 +30,18 @@ class Score {
     var events = 0
     var top1 = 0
     var top3 = 0
+    /** Per word, in order: 0 = not in top 3, 1 = in top 3, 3 = first (so two settings can be compared word by word). */
+    var perEvent = ByteArray(256)
+        private set
     val top1Rate get() = if (events == 0) 0.0 else top1.toDouble() / events
     val top3Rate get() = if (events == 0) 0.0 else top3.toDouble() / events
     /** What tuning maximises: mostly "first suggestion right", plus "in the strip at all". */
     val objective get() = top1Rate + 0.5 * top3Rate
-    fun add(rank: Int) { events++; if (rank == 0) top1++; if (rank in 0..2) top3++ }
+    fun add(rank: Int) {
+        if (events == perEvent.size) perEvent = perEvent.copyOf(events * 2)
+        perEvent[events] = when (rank) { 0 -> 3; 1, 2 -> 1; else -> 0 }
+        events++; if (rank == 0) top1++; if (rank in 0..2) top3++
+    }
     override fun toString() = String.format(Locale.ROOT, "%.1f%% first, %.1f%% top 3 (%d words)", 100 * top1Rate, 100 * top3Rate, events)
 }
 
@@ -43,19 +52,53 @@ object SelfTuner {
     const val MIN_HOLD = 200
     const val HOLD_SECONDS = 14L * 24 * 3600
     const val MIN_GAIN = 0.005
+    /** A word counts as "autocorrected but undone" when the undo comes within this time. */
+    private const val UNDO_SECONDS = 120L
+
+    /**
+     * Sign test on the same words: how many words [better] ranked better than [base], and worse.
+     * Clearly better = at least 8 more wins than losses and about 2 standard deviations (95%) above a coin toss.
+     */
+    fun clearlyBetter(better: Score, base: Score): Boolean {
+        val n = minOf(better.events, base.events)
+        var wins = 0; var losses = 0
+        for (i in 0 until n) {
+            val d = better.perEvent[i] - base.perEvent[i]
+            if (d > 0) wins++ else if (d < 0) losses++
+        }
+        val net = wins - losses
+        return net >= 8 && net >= 2 * kotlin.math.sqrt((wins + losses).toDouble())
+    }
+
+    /** For each autocorrected word the user undid, the word they really wanted (what they typed). */
+    fun intendedWords(events: List<JournalEvent>): Map<JournalEvent, String> {
+        val out = HashMap<JournalEvent, String>()
+        val recentAuto = ArrayList<JournalEvent>()
+        for (e in events) {
+            if (e.type == JournalEvent.COMMIT && e.method == JournalEvent.METHOD_AUTOCORRECTED) recentAuto += e
+            if (e.type == JournalEvent.UNDO) {
+                val hit = recentAuto.lastOrNull { it.seconds in (e.seconds - UNDO_SECONDS)..e.seconds && PersonalMemory.keyOf(it.word) == PersonalMemory.keyOf(e.word) && it !in out }
+                if (hit != null && e.typed.isNotEmpty()) out[hit] = e.typed
+            }
+            if (recentAuto.size > 50) recentAuto.removeAt(0)
+        }
+        return out
+    }
 
     /** Score several ranking settings in one replay. Returns (train, hold-out) per setting. */
     fun evaluateRanking(events: List<JournalEvent>, settings: List<RankingParams>, holdFrom: Long): List<Pair<Score, Score>> {
         val memory = PersonalMemory()
         val scores = settings.map { Score() to Score() }
-        for (e in events.sortedBy { it.seconds }) {
+        val sorted = events.sortedBy { it.seconds }
+        val intended = intendedWords(sorted)
+        for (e in sorted) {
             if (e.type == JournalEvent.COMMIT && e.method != JournalEvent.METHOD_SWIPED && e.candidates.size >= 2) {
-                val target = PersonalMemory.keyOf(e.word)
+                val target = PersonalMemory.keyOf(intended[e] ?: e.word)
                 if (e.candidates.any { PersonalMemory.keyOf(it.word) == target }) {
                     val group = AppGroup.entries.getOrElse(e.group) { AppGroup.OTHER }
                     settings.forEachIndexed { i, p ->
                         val rank = rankOf(target, e.candidates) { c ->
-                            c.base * memory.multiplier(c.word, e.typed, e.context.getOrNull(0), e.context.getOrNull(1), group, e.seconds, e.context.getOrNull(2), p)
+                            PersonalMemory.adjustScore(c.base, memory.multiplier(c.word, e.typed, e.context.getOrNull(0), e.context.getOrNull(1), group, e.seconds, e.context.getOrNull(2), p))
                         }
                         (if (e.seconds >= holdFrom) scores[i].second else scores[i].first).add(rank)
                     }
@@ -122,11 +165,14 @@ object SelfTuner {
         }
     }
 
-    /** Last night's change made things worse on the last 7 days of real use: go back. */
-    fun shouldRollBack(events: List<JournalEvent>, current: RankingParams, previous: RankingParams, nowSeconds: Long): Boolean {
-        val s = evaluateRanking(events, listOf(current, previous), nowSeconds - 7L * 24 * 3600)
+    /**
+     * The last change made things worse in real use since it was adopted ([adoptedAt]): go back.
+     * Only words typed after the change count, and the old setting must be clearly better on them.
+     */
+    fun shouldRollBack(events: List<JournalEvent>, current: RankingParams, previous: RankingParams, adoptedAt: Long): Boolean {
+        val s = evaluateRanking(events, listOf(current, previous), adoptedAt)
         val (cur, prev) = s[0].second to s[1].second
-        return cur.events >= MIN_HOLD && prev.objective >= cur.objective + 2 * MIN_GAIN
+        return cur.events >= MIN_HOLD && prev.objective > cur.objective && clearlyBetter(prev, cur)
     }
 
     private fun <T> choose(trials: List<T>, scores: List<Pair<Score, Score>>, what: String): TuneResult<T> {
@@ -137,7 +183,8 @@ object SelfTuner {
         val best = scores.indices.drop(1).maxByOrNull { scores[it].first.objective } ?: 0
         val (bestTrain, bestHold) = scores[best]
         val adopted = best != 0 && bestTrain.objective > curTrain.objective &&
-            bestHold.objective >= curHold.objective + MIN_GAIN && bestHold.top3Rate >= curHold.top3Rate - 0.002
+            bestHold.objective >= curHold.objective + MIN_GAIN && bestHold.top3Rate >= curHold.top3Rate - 0.002 &&
+            clearlyBetter(bestHold, curHold)
         val msg = if (adopted) "$what: improved, last 2 weeks $curHold -> $bestHold" else "$what: kept current settings ($curHold)"
         return TuneResult(adopted, if (adopted) trials[best] else trials[0], curTrain, curHold, bestTrain, bestHold, msg)
     }
