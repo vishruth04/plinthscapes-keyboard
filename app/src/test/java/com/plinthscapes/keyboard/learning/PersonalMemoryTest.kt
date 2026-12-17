@@ -47,8 +47,10 @@ class PersonalMemoryTest {
     @Test fun `learns what comes next`() {
         val m = PersonalMemory()
         repeat(3) { m.type("site visit tomorrow") }
-        m.type("site office")
+        m.type("site offise") // a one-off typo is never predicted
+        repeat(2) { m.type("site office") }
         val next = m.nextWords("site", null, AppGroup.CHAT, t0, 3).map { it.word }
+        assertTrue("offise" !in next)
         assertEquals("visit", next.first())
         assertTrue("office" in next)
         val afterTwo = m.nextWords("visit", "site", AppGroup.CHAT, t0, 3).map { it.word }
@@ -145,6 +147,8 @@ class PersonalMemoryTest {
     @Test fun `store stays within its size limits`() {
         val m = PersonalMemory(maxWords = 100, maxSequences = 200)
         for (i in 0 until 500) m.learnWord("word$i" + "x", if (i > 0) "word${i - 1}x" else null, null, AppGroup.OTHER, false, t0 + i)
+        assertTrue(m.wordCount <= 150) // safety net while typing
+        m.pruneIfNeeded(t0 + 500) // the normal clean-up when the keyboard closes
         assertTrue(m.wordCount <= 100)
         assertTrue(m.sequenceCount <= 200)
     }

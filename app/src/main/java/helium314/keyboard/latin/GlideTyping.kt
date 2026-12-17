@@ -30,7 +30,15 @@ object GlideTyping {
     private val loading = ConcurrentHashMap.newKeySet<String>()
 
     @Volatile private var mainDecoder: Triple<String, Int, GlideDecoder>? = null // locale, layout signature, decoder
-    @Volatile private var personalDecoder: Triple<Int, Long, GlideDecoder>? = null // layout signature, memory change count, decoder
+    private class Personal(val signature: Int, val changeCount: Long, val blockGeneration: Long, val decoder: GlideDecoder)
+    @Volatile private var personalDecoder: Personal? = null
+
+    /** Drop the swipe words built from the personal memory (after forget/restore). */
+    fun invalidatePersonal() { personalDecoder = null }
+
+    /** Word lists are kept per language and per Tanglish setting (turning Tanglish off removes its swipe words). */
+    private fun listKey(tag: String) = tag + if (helium314.keyboard.latin.settings.Settings.getValues()?.mPlinthscapesTanglish != false) "|t" else ""
+
 
     /** Our own swipe typing is used whenever Google's closed gesture library is not installed. */
     @JvmStatic fun isBuiltIn(): Boolean = !JniUtils.sHaveGestureLib
@@ -42,7 +50,9 @@ object GlideTyping {
     fun prepare(locale: Locale, mainDict: Dictionary?) {
         if (!isBuiltIn() || mainDict == null) return
         val tag = locale.toLanguageTag()
-        if (wordLists.containsKey(tag) || !loading.add(tag)) return
+        val key = listKey(tag)
+        val withTanglish = key.endsWith("|t")
+        if (wordLists.containsKey(key) || !loading.add(key)) return
         loader.execute {
             try {
                 val all = ArrayList<GlideWord>(100_000)
@@ -51,13 +61,16 @@ object GlideTyping {
                 val seen = HashSet<String>()
                 val top = all.filter { seen.add(it.word.lowercase(locale)) }.take(MAX_WORDS) +
                     // Plinthscapes construction word pack, swipeable from day one
-                    WordPack.all().filter { seen.add(it.lowercase(locale)) }.map { GlideWord(it, 150) }
-                wordLists[tag] = top
-                Log.i(TAG, "loaded ${top.size} swipe words for $tag")
+                    WordPack.all().filter { seen.add(it.lowercase(locale)) }.map { GlideWord(it, 150) } +
+                    // everyday Tanglish chat words (Latin letters), only while Tanglish is on
+                    (if (withTanglish) com.plinthscapes.keyboard.words.TanglishPack.chatWords() else emptyList())
+                        .filter { seen.add(it.lowercase(locale)) }.map { GlideWord(it, 120) }
+                wordLists[key] = top
+                Log.i(TAG, "loaded ${top.size} swipe words for $key")
             } catch (e: Throwable) {
                 Log.w(TAG, "could not load swipe words", e)
             } finally {
-                loading.remove(tag)
+                loading.remove(key)
             }
         }
     }
@@ -76,7 +89,7 @@ object GlideTyping {
         val keys = keysOf(keyboard)
         if (keys.size < 10) return emptyList()
         val signature = keys.hashCode()
-        val tag = locale.toLanguageTag()
+        val tag = listKey(locale.toLanguageTag())
 
         val main = mainDecoder?.takeIf { it.first == tag && it.second == signature }?.third ?: run {
             val words = wordLists[tag] ?: return@run null
@@ -84,9 +97,13 @@ object GlideTyping {
         }
         val memory = PlinthscapesLearning.memory
         val personal = if (!MemorySuggestions.isActive()) null else
-            personalDecoder?.takeIf { it.first == signature && kotlin.math.abs(memory.changeCount - it.second) < 25 }?.third ?: run {
-                val words = memory.knownWords(PlinthscapesLearning.nowSeconds()).map { GlideWord(it.first, it.second) }
-                GlideDecoder(keys, words).also { personalDecoder = Triple(signature, memory.changeCount, it) }
+            personalDecoder?.takeIf { it.signature == signature && it.blockGeneration == memory.blockGeneration &&
+                kotlin.math.abs(memory.changeCount - it.changeCount) < 25 }?.decoder ?: run {
+                // the word list and the counters it belongs to are read together
+                val (words, changes, blocks) = synchronized(memory) {
+                    Triple(memory.knownWords(PlinthscapesLearning.nowSeconds()).map { GlideWord(it.first, it.second) }, memory.changeCount, memory.blockGeneration)
+                }
+                GlideDecoder(keys, words).also { personalDecoder = Personal(signature, changes, blocks, it) }
             }
 
         val xsI = pointers.xCoordinates; val ysI = pointers.yCoordinates
@@ -108,6 +125,7 @@ object GlideTyping {
         personal?.weights = weights
         val results = (main?.decode(xs, ys, n, 12, prior).orEmpty() + personal?.decode(xs, ys, n, 6, prior).orEmpty())
             .groupBy { it.word.lowercase(locale) }.values.map { g -> g.maxBy { it.score } }
+            .filterNot { memoryActive && memory.isBlocked(it.word) } // "stop suggesting" is never just a lower score
             .sortedByDescending { it.score }.take(12)
         if (results.isEmpty()) return emptyList()
         // for the typing journal: what was on offer and why, so the nightly tuning can re-weigh it

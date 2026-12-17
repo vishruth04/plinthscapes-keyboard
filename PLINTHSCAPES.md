@@ -51,6 +51,18 @@ navy/cyan launcher icon, minSdk 23. Package names inside the code stay `helium31
 - Tamil script removed (Tanglish kept). Shorter keyboard on the Fold inner screen and tablets.
 - Master plan: office repo projects/plinthscapes-keyboard/SELF-LEARNING-PLAN-2026-12-16.md. See CHANGELOG-PLINTHSCAPES.md.
 
+## Added in version 0.7.0 (17 Dec 2026)
+- All 11 fixes and 4 upgrades from the deep review; see CHANGELOG-PLINTHSCAPES.md.
+- Replay test bench on real data: make a password backup on the phone, then
+  `PSKB_FILE=/path/file.pskb PSKB_PASSWORD=... ./gradlew :app:testDebugUnitTest --tests '*Version07Test*' -i`.
+- Tanglish word list: `app/src/main/resources/com/plinthscapes/keyboard/words/tanglish.txt` (built by hand + Dakshina,
+  CC BY-SA 4.0, https://github.com/google-research-datasets/dakshina; hand list in tools/colloquial_tanglish.txt).
+
+## Added in version 0.7.1 (17 Dec 2026)
+- Fixes from ChatGPT's line-by-line review (crash-safe saving, journal repair, safe restore, streaming backups, privacy
+  gaps, tuning evidence, swipe/chip bugs, Android auto-backup off). See CHANGELOG-PLINTHSCAPES.md and
+  docs/reviews/review-response-0.7.1.md.
+
 ## Build
 
 - Unit tests: `./gradlew :app:testDebugUnitTest --tests 'com.plinthscapes.*'`

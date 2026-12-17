@@ -295,6 +295,10 @@ class DictionaryFacilitatorImpl : DictionaryFacilitator {
         suggestion: String, wasAutoCapitalized: Boolean, ngramContext: NgramContext,
         timeStampInSeconds: Long, blockPotentiallyOffensive: Boolean
     ) {
+        // Plinthscapes: nothing is learned at all in banking/payment apps and the owner's never-learn list,
+        // neither by our memory nor by HeliBoard's own history or personal dictionary
+        if (com.plinthscapes.keyboard.learning.PlinthscapesLearning.isNeverLearnApp(
+                Settings.getValues().mInputAttributes.mTargetApplicationPackageName)) return
         // Update the spelling cache before learning. Words that are not yet added to user history
         // and appear in no other language model are not considered valid.
         putWordIntoValidSpellingWordCache("addToUserHistory", suggestion)

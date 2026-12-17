@@ -5,6 +5,7 @@
  * The keyboard has no internet permission. It writes plinthscapes-keyboard-YYYY-MM-DD.pskb into the chosen folder
  * (Storage Access Framework); Syncthing or another app copies that folder to the mini PC, which can also send it on
  * to Google Drive. Keeps the newest 30 daily files plus the first file of each of the last 12 months.
+ * Each file holds everything (memory, the whole journal, snippets) and is written piece by piece (backup version 3).
  * The backup password is stored encrypted with the phone-bound Keystore key so the job can run unattended.
  */
 package com.plinthscapes.keyboard.learning
@@ -47,25 +48,37 @@ object NightlyBackup {
         return String(cipher.doFinal(sealed, 12, sealed.size - 12), Charsets.UTF_8).toCharArray()
     }
 
-    /** Everything a restore needs besides the memory: journal months and the snippets text. */
-    fun extras(c: Context): Map<String, ByteArray> {
-        val j = PlinthscapesLearning.journal() ?: JournalStore(c)
-        return j.months().associate { "journal/$it" to j.exportPlain(it) }
-    }
-
-    /** Writes tonight's file and thins out old ones. Returns a log line, or null when no folder is set. */
+    /**
+     * Writes tonight's file and thins out old ones. Returns a log line, or null when no folder is set.
+     * The new file is written under a temporary name first; yesterday's and today's earlier copy stay until it is complete.
+     */
     fun run(c: Context): String? {
         val folder = prefs(c).getString(PREF_FOLDER, null)?.let { Uri.parse(it) } ?: return null
         val pw = password(c) ?: return null
         val cr = c.contentResolver
         val tree = DocumentsContract.buildDocumentUriUsingTree(folder, DocumentsContract.getTreeDocumentId(folder))
         val name = PREFIX + LocalDate.now() + EXT
-        val existing = list(c, folder)
-        existing[name]?.let { DocumentsContract.deleteDocument(cr, it) } // replace today's file if run twice
-        val doc = DocumentsContract.createDocument(cr, tree, "application/octet-stream", name) ?: return "Backup failed: could not create a file in the folder"
+        val tmpName = "$name.partial"
+        val snippets = prefs(c).getString(PREF_SNIPPETS, "") ?: ""
         try {
-            cr.openOutputStream(doc)!!.use { out ->
-                PlinthscapesBackup.write(PlinthscapesLearning.memory, prefs(c).getString(PREF_SNIPPETS, "") ?: "", pw, out, extras(c))
+            val existing = list(c, folder, includePartial = true)
+            existing[tmpName]?.let { runCatching { DocumentsContract.deleteDocument(cr, it) } }
+            val doc = DocumentsContract.createDocument(cr, tree, "application/octet-stream", tmpName)
+                ?: return "Backup failed: could not create a file in the folder"
+            try {
+                cr.openOutputStream(doc)!!.use { PlinthscapesLearning.writeBackup(c, it, pw, snippets, cancellable = true) }
+            } catch (e: Throwable) {
+                runCatching { DocumentsContract.deleteDocument(cr, doc) }
+                throw e
+            }
+            existing[name]?.let { runCatching { DocumentsContract.deleteDocument(cr, it) } } // replace today's earlier copy
+            val renamed = try { DocumentsContract.renameDocument(cr, doc, name) } catch (e: Exception) { null }
+            if (renamed == null) {
+                // this folder cannot rename files: write again under the final name, then drop the temporary file
+                val finalDoc = DocumentsContract.createDocument(cr, tree, "application/octet-stream", name)
+                    ?: return "Backup failed: could not create a file in the folder"
+                cr.openOutputStream(finalDoc)!!.use { PlinthscapesLearning.writeBackup(c, it, pw, snippets, cancellable = true) }
+                runCatching { DocumentsContract.deleteDocument(cr, doc) }
             }
         } finally { pw.fill(' ') }
         prefs(c).edit().putLong(PREF_LAST_BACKUP, System.currentTimeMillis() / 1000).apply()
@@ -73,13 +86,13 @@ object NightlyBackup {
         return "Backup saved: $name" + if (removed > 0) " ($removed old copies removed)" else ""
     }
 
-    private fun list(c: Context, folder: Uri): Map<String, Uri> {
+    private fun list(c: Context, folder: Uri, includePartial: Boolean = false): Map<String, Uri> {
         val children = DocumentsContract.buildChildDocumentsUriUsingTree(folder, DocumentsContract.getTreeDocumentId(folder))
         val out = HashMap<String, Uri>()
         c.contentResolver.query(children, arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME), null, null, null)?.use { cur ->
             while (cur.moveToNext()) {
                 val n = cur.getString(1) ?: continue
-                if (n.startsWith(PREFIX) && n.endsWith(EXT)) out[n] = DocumentsContract.buildDocumentUriUsingTree(folder, cur.getString(0))
+                if (n.startsWith(PREFIX) && (n.endsWith(EXT) || (includePartial && n.endsWith("$EXT.partial")))) out[n] = DocumentsContract.buildDocumentUriUsingTree(folder, cur.getString(0))
             }
         }
         return out

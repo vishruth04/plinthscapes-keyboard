@@ -66,6 +66,7 @@ class SelfLearningTest {
         val t = now
         repeat(3) { m.learnWord("plinth", null, null, AppGroup.CHAT, false, t) }
         for (i in 0 until 12) m.learnWord("word$i", null, null, AppGroup.CHAT, false, t + day * 200)
+        m.pruneIfNeeded(t + day * 200)
         assertTrue(m.archivedCount > 0)
         assertFalse(m.isKnown("plinth"))
         m.learnWord("plinth", null, null, AppGroup.CHAT, false, t + day * 201)
@@ -116,14 +117,18 @@ class SelfLearningTest {
 
     @Test fun `backup carries the typing journal`() {
         val m = PersonalMemory().also { repeat(2) { _ -> it.learnWord("plinth", null, null, AppGroup.CHAT, false, now) } }
-        val extra = byteArrayOf(1, 2, 3, 4)
+        val events = listOf(JournalEvent(now, JournalEvent.COMMIT, 0, listOf("site"), "plinth", "plinth"),
+            JournalEvent(now + 1, JournalEvent.COMMIT, 0, listOf("plinth"), "beam", "bea", JournalEvent.METHOD_PICKED))
+        val plain = ByteArrayOutputStream().also { b -> java.io.DataOutputStream(java.util.zip.GZIPOutputStream(b)).use { JournalCodec.write(events, it) } }.toByteArray()
+        val extra = ByteArrayOutputStream().also { b -> java.io.DataOutputStream(b).use { d ->
+            d.write(byteArrayOf('P'.code.toByte(), 'S'.code.toByte(), 'K'.code.toByte(), 'J'.code.toByte(), 1)); d.writeInt(plain.size); d.write(plain) } }.toByteArray()
         val out = ByteArrayOutputStream()
         PlinthscapesBackup.write(m, "name=Vishruth", "correct horse".toCharArray(), out, mapOf("journal/2026-12" to extra))
         val copy = PersonalMemory()
         val c = PlinthscapesBackup.readAll(ByteArrayInputStream(out.toByteArray()), "correct horse".toCharArray(), copy)
         assertTrue(copy.isKnown("plinth"))
         assertEquals("name=Vishruth", c.snippets)
-        assertArrayEquals(extra, c.extras["journal/2026-12"])
+        assertEquals(listOf("plinth", "beam"), JournalStore.parsePlainMonth(c.extras["journal/2026-12"]!!).map { it.word })
     }
 
     @Test fun `nightly copies keep 30 days and one per month for a year`() {

@@ -1,5 +1,66 @@
 # Plinthscapes Keyboard changes
 
+## 0.7.1 (17 Dec 2026) - fixes from ChatGPT's line-by-line review (owner asked for the review and fixes, 14:22 IST)
+Review: docs/reviews/chatgpt-review-keyboard-0.7.0.md (Codex, read-only, on commit f14213c). What held up and what
+was done for each finding: docs/reviews/review-response-0.7.1.md.
+- KB-01 Crash-safe saving: every journal event has a running number; the memory file (format 3) stores the number of
+  the last event it includes, taken under the same lock as the memory. At start exactly the later events are learned
+  again (no double counting, nothing skipped, clock changes do not matter). 0.7.0/0.5 files are still read.
+- KB-02 A half-written journal chunk is moved aside (".recovery-*") before the next append, so later chunks stay readable;
+  a failed multi-month append is cut back. KB-09 statistics are saved separately (a stats error never repeats a batch).
+- KB-03 If the memory file cannot be opened, a copy is kept and the memory is rebuilt from the journal; if that is not
+  possible, learning stays off (typing still works), nothing is overwritten, it retries every 5 minutes, and settings
+  show the problem. A memory file missing while the journal exists is rebuilt from the journal.
+- KB-04/12/13 Backups (version 3) are written and read piece by piece (256 KB authenticated frames; cut, reordered or
+  tampered files are refused). Restore runs in the background, merges the backup's journal into the phone's (nothing on
+  the phone is lost), replaces the memory only after the whole file was read correctly, then re-learns what was typed
+  after the backup. Manual backup also runs in the background. Passwords: at least 8 characters.
+- KB-05 "Forget everything" runs in order on the saving thread, pauses learning meanwhile, also resets tuning,
+  autocorrect offset, swipe cache, Tanglish spellings and statistics, reports failure, and says backups are not deleted.
+- KB-06 Nothing is learned in never-learn/banking apps by HeliBoard's own history or personal dictionary either.
+- KB-07/08 What was on offer is only kept where the journal may record, only from the keyboard's own strip query
+  (not autocorrect's internal look-ups or the spell checker), and is cleared in every new field; typing after a swipe
+  ends that swipe; a tapped two-word phrase is journaled as picked.
+- KB-11 Tuning: undone autocorrections count as the typed word; scores are adjusted exactly like the keyboard does
+  (negative scores divided); a new setting must win clearly (sign test, ~95%); at most one change a week; rollback
+  only judges words typed after the change; "Undo last tuning" restores ranking, swipe weights and autocorrect together.
+- KB-10 Kneser-Ney back-off uses the mass the discount really took away, so probabilities add up to 1.
+- KB-14 Android's automatic cloud backup and phone-to-phone transfer are off for this app (allowBackup=false plus
+  exclusion rules); the password-locked backup is the only copy that leaves the phone.
+- KB-15 Calculator keeps a leading minus or decimal point ("-5*2=", ".5*2="), not a hyphen inside a word; "X" works.
+- KB-16 A chip is applied only if the text before the cursor still gives that same chip (never deletes other text).
+- KB-17/18 Blocked words never come out of swipe; blocking/forgetting rebuilds the personal swipe list at once;
+  turning Tanglish off removes its swipe words.
+- KB-19 Nightly tuning and backup run on their own thread (the journal keeps saving every 20 s), stop when Android asks,
+  and a failed night is retried after 2 hours instead of waiting a day. Nightly backup writes a temporary file first.
+- KB-20 Next-word predictions need a known word (not a one-off typo); deleting a word right after typing also undoes its
+  app and capital-letter counts; "Stop suggesting" (was "Forget") is journaled so a rebuild keeps it; wording fixed.
+- Privacy mask also covers numbers written in groups ("4111 1111 ...", "12-34-56-78") and non-Latin digits.
+- versionCode 6. Tests: 249 run (19 new in Version071Test), only HeliBoard's 7 known failures.
+
+## 0.7.0 (17 Dec 2026) - faster, safer, smarter (owner chose "Build 0.6, 0.7 and Tanglish list", 10:47 IST)
+From the deep review (office projects/plinthscapes-keyboard/REVIEW-AND-UPGRADE-PLAN-2026-12-17.md):
+- F1 The full memory is saved at most every 15 min and when the keyboard closes (was every 20 s; a heavy year is ~11 MB).
+  The journal is still saved every 20 s; words journaled after the last memory save are replayed at start (memory.mark.txt).
+- F2 Indexes: next-word look-up 6.5 ms -> 0.05 ms, prefix look-up via a sorted key set (heavy-year test on a laptop).
+- F3 Clean-up runs when the keyboard closes or at night, not while typing (safety net at 1.5x the limits).
+- F4 A word that would replace what was typed gets at most a 2x boost (maxCorrectionBoost, tuned nightly).
+- F5 Kneser-Ney back-off weight capped at 1; faded sequences swept weekly so type counts fade too.
+- F6 The memory's own suggestions use the tuned weights and 4-word context.
+- F7 Next-word predictions are journaled with what was offered (counted only when tapped).
+- F8 Nightly tuning reads only the last 90 days (the forever journal stays on disk).
+- F9 Nightly care also runs from Android's JobScheduler when charging and idle (NightlyJob), not only on keyboard close.
+- F10 Fast random data key (datakey.v1, locked by the Keystore key) for memory (format 2) and journal; old files still read.
+  Settings warn when the nightly backup is not set up.
+- F11 "Never learn in these apps" list in settings (blocks learning and the journal); emails/UPI IDs masked as "@".
+- U1 ReplayBench + test "bench on a backup file" (PSKB_FILE, PSKB_PASSWORD) to measure on real typing before installing.
+- U2 Autocorrect self-tuning from the 2-week undo rate (offset -0.05..+0.15 on the user's own setting).
+- U3 Two-word phrase predictions for strong habits (each step seen 3+ times and chosen over half the time).
+- U4 Tanglish words (Latin letters only): 248 everyday chat words + 4,000 spellings from the Dakshina dataset
+  (Google Research, CC BY-SA 4.0). Typed Tanglish words are never autocorrected into English; one completion offered;
+  the user's own spelling wins (variants like vandhu/vanthu, irukku/iruku grouped). Chat words are swipeable. Switch in settings.
+- versionCode 5. Tests: 230 run (9 new in Version07Test, 1 skipped without a backup file), only HeliBoard's 7 known failures.
+
 ## 0.5.0 (16 Dec 2026) - self-learning phases A and B (owner chose "Build A and B", 23:15 IST)
 - Typing journal (learning/TypingJournal.kt, JournalStore.kt): every committed word with up to 3 words of context,
   typed letters, method (typed/picked/autocorrected/swiped), the top 8 suggestions with their scores, undo and delete
