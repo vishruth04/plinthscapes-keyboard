@@ -84,6 +84,7 @@ public class SettingsValues {
     public final boolean mSmartChipsEnabled;
     public final java.util.Map<String, String> mPlinthscapesSnippets;
     public final boolean mPlinthscapesTanglish;
+    public final boolean mPlinthscapesTapModel;
     public final boolean mUseDoubleSpacePeriod;
     public final boolean mBlockPotentiallyOffensive;
     public final KeyboardActionListener.SwipeAction mSpaceSwipeHorizontal;
@@ -225,6 +226,7 @@ public class SettingsValues {
         mPlinthscapesSnippets = com.plinthscapes.keyboard.chips.SmartChips.INSTANCE.parseSnippets(
                 prefs.getString(helium314.keyboard.latin.SmartChipSuggestions.PREF_SNIPPETS, ""));
         mPlinthscapesTanglish = prefs.getBoolean("plinthscapes_tanglish", true);
+        mPlinthscapesTapModel = prefs.getBoolean("plinthscapes_tap_model", true);
         com.plinthscapes.keyboard.learning.PlinthscapesLearning.INSTANCE.setNeverLearnApps(
                 prefs.getString(com.plinthscapes.keyboard.learning.PlinthscapesLearning.PREF_NEVER_LEARN_APPS, ""));
         mPlinthscapesMemoryEnabled = mUsePersonalizedDicts && prefs.getBoolean(com.plinthscapes.keyboard.learning.PlinthscapesLearning.PREF_ENABLED, com.plinthscapes.keyboard.learning.PlinthscapesLearning.DEFAULT_ENABLED);

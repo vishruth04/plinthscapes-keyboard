@@ -81,6 +81,9 @@ class ClipboardHistoryManager(
         if (description.hasMimeType("text/*")) {
             val content = clipItem.coerceToText(latinIME)
             if (TextUtils.isEmpty(content)) return
+            // Plinthscapes: passwords marked private, OTPs, PINs, card and account numbers never go into the saved history
+            val flagged = ClipboardManagerCompat.getClipSensitivity(description) == true
+            if (com.plinthscapes.keyboard.learning.ClipGuard.keepOutOfHistory(content, flagged)) return
             clipboardDao?.addClip(timeStamp, false, content.toString())
         } else if (maySaveFromUri(clipItem.uri, latinIME)) {
             clipboardDao?.addClipUri(timeStamp, false, clipItem.uri, description, latinIME)

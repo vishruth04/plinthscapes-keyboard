@@ -91,6 +91,7 @@ object MemorySuggestions {
     @JvmStatic fun resetJournalState() {
         lastShown = null; pickedWord = null; pickedMillis = 0L; lastSwipe = null
         computed.set(null)
+        helium314.keyboard.keyboard.PersonalTaps.reset()
     }
 
     /** "Stop suggesting this word": blocks it, journals the choice (so a rebuild keeps it) and refreshes swipe. */
@@ -172,6 +173,15 @@ object MemorySuggestions {
                                else SuggestedWordInfo.KIND_COMPLETION
                     out += SuggestedWordInfo(r.word, prevContext, (base * factor).toInt(), kind, source,
                         SuggestedWordInfo.NOT_AN_INDEX, SuggestedWordInfo.NOT_A_CONFIDENCE)
+                }
+                // two words typed without the space ("siteupdate"): offer "site update", never as an autocorrection
+                if (typedKey !in present && typed.length >= 5) memory.splitMissingSpace(typed)?.let { split ->
+                    val key = PersonalMemory.keyOf(split)
+                    if (key !in present) {
+                        present += key
+                        out += SuggestedWordInfo(split, prevContext, (base * 0.95).toInt(), SuggestedWordInfo.KIND_COMPLETION, source,
+                            SuggestedWordInfo.NOT_AN_INDEX, SuggestedWordInfo.NOT_A_CONFIDENCE)
+                    }
                 }
             } else if (prev1 != null) {
                 val base = if (reference > 0) reference else DEFAULT_PREDICTION_SCORE
@@ -270,6 +280,10 @@ object MemorySuggestions {
                 prev3 = prev2; prev2 = prev1; prev1 = w; startOfSentence = false
             }
         }
+        // the personal tap model learns from a word kept exactly as it was tapped (it checks the letters itself)
+        if (journal && words.size == 1 && !phrasePicked && Settings.getValues().mPlinthscapesTapModel)
+            PlinthscapesLearning.taps.confirmWord(words[0], now)
+        else helium314.keyboard.keyboard.PersonalTaps.reset()
         if (phrasePicked) pickedWord = null
         PlinthscapesLearning.scheduleSave()
     }

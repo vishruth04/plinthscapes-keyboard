@@ -74,6 +74,11 @@ class WordEntry(var display: String) {
 
 data class Ranked(val word: String, val strength: Double)
 
+/** One row of the stats screen: [count] = times typed (in total, or in one kind of app), [lately] = fading strength. */
+data class WordStat(val word: String, val count: Int, val lately: Double, val lastSeconds: Long)
+data class PhraseStat(val phrase: String, val lately: Double)
+class MemorySummary(val learnedWords: Int, val wordsTyped: Long, val perGroup: LongArray, val phrases: Int, val archived: Int, val blocked: Int)
+
 /**
  * The ranking weights. They start at hand-picked values and are then tuned every night from the user's own
  * typing by SelfTuner (kept only when they beat the current ones on the last two weeks).
@@ -294,6 +299,34 @@ class PersonalMemory(
     fun isKnown(word: String): Boolean {
         val e = words[keyOf(word)] ?: return false
         return !e.blocked && e.total >= minUsesToSuggest
+    }
+
+    /**
+     * Two words typed without the space between them, e.g. "siteupdate" -> "site update": both halves must be words the
+     * user has typed at least [minUses] times, and the whole must not be a word they use. Prefers a split they have
+     * typed as a pair before. Returns null if there is no good split.
+     */
+    @Synchronized
+    fun splitMissingSpace(typed: String, minUses: Int = 3): String? {
+        if (typed.length < 5 || typed.length > 30 || !typed.all { it.isLetter() }) return null
+        if ((words[keyOf(typed)]?.total ?: 0) > 0) return null
+        var best: String? = null
+        var bestScore = 0.0
+        for (i in 2..typed.length - 2) {
+            val lk = keyOf(typed.substring(0, i))
+            val rk = keyOf(typed.substring(i))
+            val l = words[lk] ?: continue
+            val r = words[rk] ?: continue
+            if (l.blocked || r.blocked || l.total < minUses || r.total < minUses) continue
+            var score = min(l.total, r.total).toDouble()
+            if (sequences.containsKey(lk + SEP + rk)) score *= 3
+            if (score > bestScore) {
+                bestScore = score
+                val left = if (typed[0].isUpperCase()) l.display.replaceFirstChar { it.uppercaseChar() } else l.display
+                best = left + " " + r.display
+            }
+        }
+        return best
     }
 
     @Synchronized
@@ -534,6 +567,63 @@ class PersonalMemory(
         words.values.filter { !it.blocked && it.total > 0 }
             .sortedByDescending { it.uses.at(nowSeconds, halfLifeSeconds) }
             .take(limit).map { it.display to it.total }
+
+    // ------------------------------------------------------------------ statistics (the "My typing stats" screen)
+
+    /** How the word list on the stats screen is ordered. */
+    enum class StatOrder { ALL_TIME, LATELY }
+
+    /**
+     * Learned words with their counts, for the stats screen. [ALL_TIME] orders by how many times the word was typed in
+     * total, [LATELY] by the fading strength (what the user types most these weeks). [group] limits to one kind of app.
+     * [startsWith] filters by the start of the word (search). Blocked words are left out. Archived words count too.
+     */
+    @Synchronized
+    fun wordStats(nowSeconds: Long, limit: Int, order: StatOrder, group: AppGroup? = null, startsWith: String = ""): List<WordStat> {
+        val prefix = startsWith.trim().lowercase(Locale.ROOT)
+        val out = ArrayList<WordStat>()
+        for ((key, e) in words) {
+            if (e.blocked || e.total <= 0 || !key.startsWith(prefix)) continue
+            val inGroup = if (group == null) e.total else e.perGroup[group.ordinal]
+            if (inGroup <= 0) continue
+            out += WordStat(e.display, inGroup, e.uses.at(nowSeconds, halfLifeSeconds), e.uses.lastSeconds)
+        }
+        if (group == null && order == StatOrder.ALL_TIME) for ((key, a) in archive) {
+            if (a.total > 0 && key.startsWith(prefix)) out += WordStat(a.display, a.total, 0.0, a.lastSeconds)
+        }
+        val sorted = when (order) {
+            StatOrder.ALL_TIME -> out.sortedWith(compareByDescending<WordStat> { it.count }.thenByDescending { it.lately })
+            StatOrder.LATELY -> out.filter { it.lately >= 0.5 }.sortedWith(compareByDescending<WordStat> { it.lately }.thenByDescending { it.count })
+        }
+        return sorted.take(limit)
+    }
+
+    /** The two- and three-word phrases typed most these weeks (fading strength), e.g. "site visit", "call me". */
+    @Synchronized
+    fun topPhrases(nowSeconds: Long, limit: Int, words3: Boolean = false): List<PhraseStat> {
+        val parts = if (words3) 3 else 2
+        val out = ArrayList<PhraseStat>()
+        for ((k, s) in sequences) {
+            val keys = k.split(SEP)
+            if (keys.size != parts) continue
+            val es = keys.mapNotNull { words[it] }
+            if (es.size != parts || es.any { it.blocked }) continue
+            val v = s.at(nowSeconds, halfLifeSeconds)
+            if (v >= 1.5) out += PhraseStat(es.joinToString(" ") { it.display }, v)
+        }
+        return out.sortedByDescending { it.lately }.take(limit)
+    }
+
+    /** Totals for the top of the stats screen. */
+    @Synchronized
+    fun summary(): MemorySummary = MemorySummary(
+        learnedWords = words.values.count { !it.blocked && it.total > 0 },
+        wordsTyped = words.values.sumOf { it.total.toLong() } + archive.values.sumOf { it.total.toLong() },
+        perGroup = LongArray(AppGroup.entries.size) { g -> words.values.sumOf { it.perGroup[g].toLong() } },
+        phrases = sequences.size,
+        archived = archive.size,
+        blocked = words.values.count { it.blocked },
+    )
 
     // ------------------------------------------------------------------ saving
 

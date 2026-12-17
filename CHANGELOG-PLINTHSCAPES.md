@@ -1,5 +1,26 @@
 # Plinthscapes Keyboard changes
 
+## 0.8.0 (18 Dec 2026) - typing stats, learns where your thumbs land, safer clipboard
+Owner, 18 Dec 2026 00:56 IST: "do whatever changes are necessary from all our research and also add this functionality -
+I can see a statistic of most used words or something". Research: Claude Doc "Keyboard: next improvements and upgrades".
+- My typing stats (new screen; Settings main list and Text correction): words typed in total, different words learned,
+  words this week, letters saved, time saved, where you type (chats/email/work/other), a bar chart of words per day for
+  the last 14 days, and lists: Most used (all time), Lately (these weeks), Phrases (2 and 3 words), In chats / In email /
+  In work apps, and Week by week with labelled columns plus the self-tuning log. Search any word. "Stop suggesting" on
+  each word. Words per day are filled from the journal's last three months the first time.
+- Learn where my thumbs land (R1, on by default, can be switched off): a personal tap model like Gboard's spatial model
+  personalization. Keeps the average tap offset for 8 areas of the keyboard (4 rows x left/right), separately for each
+  keyboard size (Fold outer, inner, landscape). Learns only from words kept exactly as tapped, never in password fields,
+  incognito or never-learn apps. Starts after 30 taps in an area, full effect at 150; capped at a quarter key across and
+  a fifth of a key up/down; only ever moves a tap between letter keys (never onto space, shift, delete). Stores 16
+  numbers per keyboard size (taps.v1.txt), no letters or words; cleared by "Forget everything"; not in backups.
+- Clipboard guard (R3): copied OTPs/PINs (4-8 digits), OTP messages, card numbers (Luhn-checked), 11-19 digit account /
+  Aadhaar-like numbers and anything the app marked private (e.g. password managers) are no longer saved in clipboard
+  history (HeliBoard saved them before). Pasting and the one-time paste suggestion still work. Phone numbers are kept.
+- Missing space (R4): two known words typed together ("siteupdate") get "site update" in the strip; never applied
+  automatically (no autocorrection), only when both halves are words you have typed 3+ times and the whole is not.
+- Not done (need the owner's go): neural swipe trial (U5), small personal AI model (U6), mini PC training (U7).
+
 ## 0.7.1 (17 Dec 2026) - fixes from ChatGPT's line-by-line review (owner asked for the review and fixes, 14:22 IST)
 Review: docs/reviews/chatgpt-review-keyboard-0.7.0.md (Codex, read-only, on commit f14213c). What held up and what
 was done for each finding: docs/reviews/review-response-0.7.1.md.

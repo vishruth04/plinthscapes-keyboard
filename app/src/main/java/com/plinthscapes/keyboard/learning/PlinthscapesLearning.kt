@@ -36,6 +36,9 @@ object PlinthscapesLearning {
 
     val memory = PersonalMemory()
     val stats = TypingStats()
+    /** Where the user's thumbs land on the letter keys (see TapModel); plain numbers only, saved in taps.v1.txt. */
+    val taps = TapModel()
+    @Volatile private var savedTapChanges = 0L
     @Volatile var glideWeights = GlideWeights()
         private set
     /** Added to the autocorrect threshold: above 0 = more careful, below 0 = bolder. Tuned nightly from the undo rate. */
@@ -183,6 +186,7 @@ object PlinthscapesLearning {
     private fun finishLoad(app: Context, s: MemoryStore, j: JournalStore, maxSeq: Long, rebuilt: Boolean) {
         loadTuning(app)
         try { stats.decode(File(dir(app), STATS_FILE).takeIf { it.exists() }?.readText()) } catch (e: Exception) { }
+        try { taps.decode(File(dir(app), TAPS_FILE).takeIf { it.exists() }?.readText()); savedTapChanges = taps.changeCount } catch (e: Exception) { }
         synchronized(memory) { lastSeq = maxSeq }
         reservedSeq = maxSeq
         savedChangeCount = if (rebuilt || memory.changeCount > 0) Long.MIN_VALUE else memory.changeCount
@@ -190,6 +194,16 @@ object PlinthscapesLearning {
         journalStore = j
         loaded = true
         NightlyJob.schedule(app)
+        if (!stats.hasDays()) io.execute { fillDayStats(j) }
+    }
+
+    /** After updating to 0.8: count the words per day from the journal's last three months, for the stats screen chart. */
+    private fun fillDayStats(j: JournalStore) {
+        try {
+            val counts = HashMap<java.time.LocalDate, Long>()
+            j.months().sorted().takeLast(3).forEach { m -> stats.countDays(j.read(listOf(m)), counts) }
+            stats.mergeDays(counts)
+        } catch (e: Exception) { Log.w(TAG, "could not count words per day from the journal", e) }
     }
 
     private fun failingSince(c: Context) = helium314.keyboard.latin.utils.DeviceProtectedUtils.getSharedPreferences(c).getLong(PREF_FAILING_SINCE, 0L)
@@ -258,6 +272,20 @@ object PlinthscapesLearning {
         val events = synchronized(pendingEvents) { ArrayList(pendingEvents).also { pendingEvents.clear() } }
         if (events.isNotEmpty() && !saveJournalBatch(events)) synchronized(pendingEvents) { pendingEvents.addAll(0, events) }
         if (memoryToo) saveMemory()
+        saveTaps()
+    }
+
+    private fun saveTaps() {
+        val ctx = appContext ?: return
+        val changes = taps.changeCount
+        if (changes == savedTapChanges) return
+        try {
+            val f = File(dir(ctx), TAPS_FILE)
+            val tmp = File(dir(ctx), "$TAPS_FILE.tmp")
+            tmp.writeText(taps.encode())
+            if (!tmp.renameTo(f)) { f.writeText(taps.encode()); tmp.delete() }
+            savedTapChanges = changes
+        } catch (e: Exception) { Log.w(TAG, "could not save the tap model", e) }
     }
 
     /** Appends to the journal; the plain statistics are saved separately so their failure never repeats the batch. */
@@ -332,6 +360,8 @@ object PlinthscapesLearning {
                 glideWeights = GlideWeights()
                 autocorrectOffset = 0f
                 stats.decode(null)
+                taps.clear()
+                savedTapChanges = taps.changeCount
                 try { if (!(journalStore ?: JournalStore(app)).deleteAll()) ok = false } catch (e: Exception) { ok = false }
                 (store ?: MemoryStore(app)).delete()
                 dir(app).listFiles()?.forEach { f ->
@@ -634,6 +664,7 @@ object PlinthscapesLearning {
     }
 
     private const val STATS_FILE = "stats.v1.txt"
+    private const val TAPS_FILE = "taps.v1.txt"
     private const val TUNING_FILE = "tuning.v1.txt"
     private const val HISTORY_FILE = "tuning-history.v2.txt"
     private const val MARK_FILE = "memory.mark.txt"

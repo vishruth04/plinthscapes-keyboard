@@ -330,11 +330,16 @@ public final class PointerTracker implements PointerTrackerQueue.Element,
         // Even if the key is disabled, it should respond if it is in the altCodeWhileTyping state.
         if (key.isEnabled() || altersCode) {
             sTypingTimeRecorder.onCodeInput(code, eventTime);
+            if (!isKeyRepeat && !mIsInDraggingFinger)
+                PersonalTaps.onKeyTapped(mKeyboard, key, code, mKeyDetector.getTouchX(x), mKeyDetector.getTouchY(y));
             if (code == KeyCode.MULTIPLE_CODE_POINTS) {
                 sListener.onTextInput(key.getOutputText());
             } else if (code != KeyCode.NOT_SPECIFIED) {
                 if (mKeyboard.hasProximityCharsCorrection(code)) {
-                    sListener.onCodeInput(code, x, y, isKeyRepeat);
+                    // Plinthscapes: the word suggestions also read the tap where this user's thumb usually means it
+                    final int[] shift = Character.isLetter(code) ? PersonalTaps.shift(mKeyboard, mKeyDetector.getTouchX(x), mKeyDetector.getTouchY(y)) : null;
+                    if (shift != null) sListener.onCodeInput(code, x + shift[0], y + shift[1], isKeyRepeat);
+                    else sListener.onCodeInput(code, x, y, isKeyRepeat);
                 } else {
                     sListener.onCodeInput(code, Constants.NOT_A_COORDINATE, Constants.NOT_A_COORDINATE, isKeyRepeat);
                 }

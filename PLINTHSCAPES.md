@@ -63,6 +63,12 @@ navy/cyan launcher icon, minSdk 23. Package names inside the code stay `helium31
   gaps, tuning evidence, swipe/chip bugs, Android auto-backup off). See CHANGELOG-PLINTHSCAPES.md and
   docs/reviews/review-response-0.7.1.md.
 
+## Added in version 0.8.0 (18 Dec 2026)
+- My typing stats screen (most used words, lately, phrases, per kind of app, words per day chart, week by week).
+- Learns where your thumbs land (personal tap model per screen size), clipboard guard for OTPs/cards/private clips,
+  "site update" offered for "siteupdate". Code: learning/TapModel.kt + keyboard/PersonalTaps.kt, learning/ClipGuard.kt,
+  PersonalMemory.wordStats/topPhrases/summary/splitMissingSpace, settings/screens/MyTypingScreen.kt. Tests: Version08Test.
+
 ## Build
 
 - Unit tests: `./gradlew :app:testDebugUnitTest --tests 'com.plinthscapes.*'`
