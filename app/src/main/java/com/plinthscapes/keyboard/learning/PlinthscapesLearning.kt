@@ -26,6 +26,9 @@ object PlinthscapesLearning {
     val stats = TypingStats()
     @Volatile var glideWeights = GlideWeights()
         private set
+    /** Added to the autocorrect threshold: above 0 = more careful, below 0 = bolder. Tuned nightly from the undo rate. */
+    @Volatile var autocorrectOffset = 0f
+        private set
 
     private val io = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "ps-memory").apply { isDaemon = true; priority = Thread.MIN_PRIORITY } }
     @Volatile private var store: MemoryStore? = null
@@ -35,6 +38,7 @@ object PlinthscapesLearning {
     @Volatile private var loading = false
     @Volatile private var pendingSave: ScheduledFuture<*>? = null
     @Volatile private var savedChangeCount = 0L
+    @Volatile private var lastMemorySaveMillis = 0L
     private val pendingEvents = ArrayList<JournalEvent>()
 
     /** Ready to learn and suggest: the phone has been unlocked once and the memory file has been read. */
@@ -57,7 +61,7 @@ object PlinthscapesLearning {
                 val j = JournalStore(app)
                 journalStore = j
                 try {
-                    s.load(memory)
+                    if (s.load(memory)) replaySinceLastSave(app, j)
                 } catch (e: Exception) {
                     // A damaged or unreadable memory file must never stop typing: rebuild it from the journal.
                     Log.w(TAG, "could not read memory, rebuilding from the journal", e)
@@ -69,10 +73,34 @@ object PlinthscapesLearning {
                 savedChangeCount = if (memory.changeCount > 0) -1 else memory.changeCount
                 store = s
                 loaded = true
+                NightlyJob.schedule(app)
             } finally {
                 loading = false
             }
         }
+    }
+
+    /**
+     * The full memory is saved only now and then (it can be several MB); the journal is saved every 20 s.
+     * Words journaled after the last memory save are learned again from the journal here.
+     */
+    private fun replaySinceLastSave(app: Context, j: JournalStore) {
+        val mark = try { File(dir(app), MARK_FILE).takeIf { it.exists() }?.readText()?.trim()?.toLong() } catch (e: Exception) { null } ?: return
+        val months = j.months().filter { it >= JournalStore.monthOf(mark) }
+        val events = j.read(months).filter { it.seconds > mark }
+        events.forEach { JournalReplay.apply(memory, it) }
+        if (events.isNotEmpty()) { memory.markChanged(); Log.i(TAG, "replayed ${events.size} journal events since the last memory save") }
+    }
+
+    // ------------------------------------------------------------------ never-learn apps
+
+    const val PREF_NEVER_LEARN_APPS = "plinthscapes_never_learn_apps"
+
+    /** Banking/payment apps and the owner's own list: nothing is learned or recorded there. */
+    fun isNeverLearnApp(packageName: String?): Boolean = !JournalPrivacy.mayRecord(packageName)
+
+    fun setNeverLearnApps(text: String?) {
+        JournalPrivacy.extraNeverRecord = (text ?: "").lines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }.toSet()
     }
 
     // ------------------------------------------------------------------ journal
@@ -93,16 +121,20 @@ object PlinthscapesLearning {
     /** Save soon (changes are grouped so the phone is not writing after every word). */
     fun scheduleSave() {
         if (!loaded || pendingSave?.isDone == false) return
-        pendingSave = io.schedule({ saveNow() }, 20, TimeUnit.SECONDS)
+        pendingSave = io.schedule({ saveNow(memoryToo = System.currentTimeMillis() - lastMemorySaveMillis > MEMORY_SAVE_MILLIS) }, 20, TimeUnit.SECONDS)
     }
 
-    /** Save now in the background, e.g. when the keyboard closes; also starts the nightly care when it is due. */
+    /** Save now in the background, e.g. when the keyboard closes; also tidies up and starts the nightly care when due. */
     fun flush() {
         if (!loaded) return
-        io.execute { saveNow(); maybeRunNightly() }
+        io.execute {
+            try { memory.pruneIfNeeded(nowSeconds()) } catch (e: Exception) { Log.w(TAG, "prune failed", e) }
+            saveNow(memoryToo = true)
+            maybeRunNightly()
+        }
     }
 
-    private fun saveNow() {
+    private fun saveNow(memoryToo: Boolean = true) {
         val events = synchronized(pendingEvents) { ArrayList(pendingEvents).also { pendingEvents.clear() } }
         if (events.isNotEmpty()) {
             try {
@@ -113,12 +145,16 @@ object PlinthscapesLearning {
                 synchronized(pendingEvents) { pendingEvents.addAll(0, events) }
             }
         }
+        if (!memoryToo) return
         val s = store ?: return
         val changes = memory.changeCount
         if (changes == savedChangeCount) return
         try {
+            val mark = nowSeconds()
             s.save(memory)
             savedChangeCount = changes
+            lastMemorySaveMillis = System.currentTimeMillis()
+            appContext?.let { File(dir(it), MARK_FILE).writeText(mark.toString()) }
         } catch (e: Exception) {
             Log.w(TAG, "could not save memory", e)
         }
@@ -128,7 +164,11 @@ object PlinthscapesLearning {
     fun forceSave() {
         if (!loaded) return
         io.execute {
-            try { store?.save(memory); savedChangeCount = memory.changeCount } catch (e: Exception) { Log.w(TAG, "could not save memory", e) }
+            try {
+                val mark = nowSeconds()
+                store?.save(memory); savedChangeCount = memory.changeCount
+                File(dir(app0()), MARK_FILE).writeText(mark.toString())
+            } catch (e: Exception) { Log.w(TAG, "could not save memory", e) }
         }
     }
 
@@ -141,6 +181,7 @@ object PlinthscapesLearning {
             try { (store ?: MemoryStore(app)).delete() } catch (e: Exception) { Log.w(TAG, "could not delete memory file", e) }
             try { (journalStore ?: JournalStore(app)).deleteAll() } catch (e: Exception) { }
             File(dir(app), STATS_FILE).delete()
+            File(dir(app), MARK_FILE).delete()
             stats.decode(null)
             savedChangeCount = memory.changeCount
         }
@@ -152,12 +193,16 @@ object PlinthscapesLearning {
 
     private fun tuningFile(context: Context) = File(dir(context), TUNING_FILE)
 
-    /** Tuning file: line 1 = current ranking, line 2 = glide weights, then up to 10 earlier rankings, newest first. */
+    /**
+     * Tuning file: line 1 = current ranking, line 2 = glide weights, then up to 10 earlier rankings, newest first.
+     * The autocorrect offset is kept in its own small file.
+     */
     private fun loadTuning(context: Context) {
         try {
-            val lines = tuningFile(context).takeIf { it.exists() }?.readLines() ?: return
+            val lines = tuningFile(context).takeIf { it.exists() }?.readLines() ?: emptyList()
             RankingParams.decode(lines.getOrNull(0))?.let { memory.params = it }
             GlideWeights.decode(lines.getOrNull(1))?.let { glideWeights = it }
+            File(dir(context), AUTOCORRECT_FILE).takeIf { it.exists() }?.readText()?.trim()?.toFloatOrNull()?.let { autocorrectOffset = it }
         } catch (e: Exception) { }
     }
 
@@ -168,6 +213,7 @@ object PlinthscapesLearning {
     private fun saveTuning(context: Context, ranking: RankingParams, glide: GlideWeights, history: List<RankingParams>) {
         dir(context).mkdirs()
         tuningFile(context).writeText((listOf(ranking.encode(), glide.encode()) + history.take(10).map { it.encode() }).joinToString("\n"))
+        File(dir(context), AUTOCORRECT_FILE).writeText(autocorrectOffset.toString())
     }
 
     /** Go back to the ranking used before the last change (from My typing). */
@@ -186,11 +232,11 @@ object PlinthscapesLearning {
         return status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL
     }
 
-    private fun maybeRunNightly() {
+    private fun maybeRunNightly(fromJob: Boolean = false) {
         val ctx = appContext ?: return
         val prefs = helium314.keyboard.latin.utils.DeviceProtectedUtils.getSharedPreferences(ctx)
         val last = prefs.getLong(PREF_LAST_NIGHTLY, 0L)
-        if (nowSeconds() - last < 20 * 3600 || !isCharging(ctx)) return
+        if (nowSeconds() - last < 20 * 3600 || (!fromJob && !isCharging(ctx))) return
         prefs.edit().putLong(PREF_LAST_NIGHTLY, nowSeconds()).apply()
         runNightly(ctx)
     }
@@ -200,7 +246,9 @@ object PlinthscapesLearning {
         try {
             val now = nowSeconds()
             val j = journalStore ?: return
-            val events = j.read()
+            // only the recent months are read: tuning needs about 90 days, and the forever journal stays on disk
+            val from = JournalStore.monthOf(now - TUNE_DAYS * 24 * 3600)
+            val events = j.read(j.months().filter { it >= from }).filter { it.seconds >= now - TUNE_DAYS * 24 * 3600 }
             val history = previousRankings(ctx)
             var ranking = memory.params
             var glide = glideWeights
@@ -217,6 +265,9 @@ object PlinthscapesLearning {
                 NightlyLog.add(ctx, g.message)
                 if (g.adopted) glide = g.chosen
             }
+            val a = SelfTuner.tuneAutocorrect(events, autocorrectOffset, now)
+            NightlyLog.add(ctx, a.second)
+            autocorrectOffset = a.first
             memory.params = ranking
             glideWeights = glide
             saveTuning(ctx, ranking, glide, newHistory)
@@ -233,6 +284,18 @@ object PlinthscapesLearning {
         }
     }
 
+    /** Called by [NightlyJob] when the phone is charging and idle. */
+    fun runFromJob(context: Context, done: () -> Unit) {
+        ensureLoaded(context)
+        io.execute {
+            try {
+                if (loaded) { memory.pruneIfNeeded(nowSeconds()); saveNow(memoryToo = true); maybeRunNightly(fromJob = true) }
+            } catch (e: Throwable) { Log.w(TAG, "nightly job failed", e) } finally { done() }
+        }
+    }
+
+    private fun app0(): Context = appContext!!
+
     /** Run the nightly care now (from settings), on the background thread. */
     fun runNightlyNow(context: Context, done: () -> Unit) {
         val app = context.applicationContext ?: context
@@ -247,6 +310,10 @@ object PlinthscapesLearning {
 
     private const val STATS_FILE = "stats.v1.txt"
     private const val TUNING_FILE = "tuning.v1.txt"
+    private const val MARK_FILE = "memory.mark.txt"
+    private const val AUTOCORRECT_FILE = "autocorrect.v1.txt"
+    private const val MEMORY_SAVE_MILLIS = 15 * 60 * 1000L
+    private const val TUNE_DAYS = 90L
     private const val PREF_LAST_NIGHTLY = "plinthscapes_last_nightly"
 }
 

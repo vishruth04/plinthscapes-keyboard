@@ -86,13 +86,15 @@ data class RankingParams(
     val rejectBase: Double = 0.5,
     val undoneBase: Double = 0.15,
     val maxMultiplier: Double = 4.0,
+    /** Cap on the boost for a word that would replace what was typed (keeps autocorrect from getting over-eager). */
+    val maxCorrectionBoost: Double = 2.0,
 ) {
-    fun encode(): String = listOf(wUses, wContext, wGroup, wPicks, rejectBase, undoneBase, maxMultiplier).joinToString(",")
+    fun encode(): String = listOf(wUses, wContext, wGroup, wPicks, rejectBase, undoneBase, maxMultiplier, maxCorrectionBoost).joinToString(",")
 
     companion object {
         fun decode(s: String?): RankingParams? = try {
             val v = s!!.split(',').map { it.toDouble() }
-            RankingParams(v[0], v[1], v[2], v[3], v[4], v[5], v[6])
+            RankingParams(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v.getOrElse(7) { 2.0 })
         } catch (e: Exception) { null }
     }
 }
@@ -122,6 +124,12 @@ class PersonalMemory(
     private val followTypes = HashMap<String, Int>()
     private val precedeTypes = HashMap<String, Int>()
     private var bigramTypes = 0
+    /** Speed indexes: word keys in order (for prefix look-ups) and the words seen after each word. */
+    private val sortedKeys = java.util.TreeSet<String>()
+    private val followers = HashMap<String, HashSet<String>>()
+
+    private fun entryFor(key: String, display: String): WordEntry = words.getOrPut(key) { sortedKeys.add(key); WordEntry(display) }
+    private fun removeWord(key: String): WordEntry? = words.remove(key)?.also { sortedKeys.remove(key) }
 
     @Volatile var params = RankingParams()
 
@@ -148,9 +156,7 @@ class PersonalMemory(
                   prev3: String? = null) {
         val clean = cleanWord(word) ?: return
         val key = keyOf(clean)
-        val entry = words.getOrPut(key) {
-            WordEntry(clean).also { e -> archive.remove(key)?.let { a -> e.total = a.total; e.display = a.display } }
-        }
+        val entry = words[key] ?: entryFor(key, clean).also { e -> archive.remove(key)?.let { a -> e.total = a.total; e.display = a.display } }
         entry.uses.add(1.0, nowSeconds, halfLifeSeconds)
         entry.total++
         entry.perGroup[group.ordinal]++
@@ -187,14 +193,15 @@ class PersonalMemory(
         recent.addLast(Recent(key, seqKeys, ctxKeys, nowSeconds))
         while (recent.size > 30) recent.removeFirst()
         changeCount++
-        if (words.size > maxWords || sequences.size > maxSequences) prune(nowSeconds)
+        // normal clean-up runs when the keyboard closes (pruneIfNeeded); this is only a safety net
+        if (words.size > maxWords * 3 / 2 || sequences.size > maxSequences * 3 / 2) prune(nowSeconds)
     }
 
     /** The user tapped this suggestion. */
     @Synchronized
     fun onPicked(word: String, nowSeconds: Long) {
         val clean = cleanWord(word) ?: return
-        val entry = words.getOrPut(keyOf(clean)) { WordEntry(clean) }
+        val entry = entryFor(keyOf(clean), clean)
         entry.picks.add(1.0, nowSeconds, halfLifeSeconds)
         entry.rejects.add(-0.5, nowSeconds, rejectHalfLifeSeconds) // picking a word forgives an old rejection a little
         changeCount++
@@ -213,7 +220,7 @@ class PersonalMemory(
         forgetRecent(c, nowSeconds, withinSeconds = 120)
         words[keyOf(c)]?.rejects?.add(1.0, nowSeconds, rejectHalfLifeSeconds)
         corrections.getOrPut(keyOf(t) + SEP + keyOf(c)) { Strength() }.add(1.0, nowSeconds, rejectHalfLifeSeconds)
-        val entry = words.getOrPut(keyOf(t)) { WordEntry(t) }
+        val entry = entryFor(keyOf(t), t)
         // the user insisted on this spelling: treat it as known straight away
         entry.uses.add(1.0, nowSeconds, halfLifeSeconds)
         entry.total = max(entry.total + 1, minUsesToSuggest)
@@ -235,7 +242,7 @@ class PersonalMemory(
         words[key]?.let { e ->
             e.uses.add(-1.0, nowSeconds, halfLifeSeconds)
             e.total = max(0, e.total - 1)
-            if (e.total == 0 && e.picks.value <= 0.0) words.remove(key)
+            if (e.total == 0 && e.picks.value <= 0.0) removeWord(key)
         }
         r.seqKeys.forEach { k -> sequences[k]?.let { s -> s.add(-1.0, nowSeconds, halfLifeSeconds); if (s.value <= 0.01) { sequences.remove(k); typeRemoved(k) } } }
         r.ctxKeys.forEach { k -> followTotals[k]?.let { s -> s.add(-1.0, nowSeconds, halfLifeSeconds); if (s.value <= 0.01) followTotals.remove(k) } }
@@ -245,7 +252,7 @@ class PersonalMemory(
     @Synchronized
     fun setBlocked(word: String, blocked: Boolean) {
         val clean = cleanWord(word) ?: return
-        words.getOrPut(keyOf(clean)) { WordEntry(clean) }.blocked = blocked
+        entryFor(keyOf(clean), clean).blocked = blocked
         changeCount++
     }
 
@@ -256,7 +263,7 @@ class PersonalMemory(
     @Synchronized
     fun clear() {
         words.clear(); sequences.clear(); followTotals.clear(); corrections.clear(); recent.clear(); archive.clear()
-        followTypes.clear(); precedeTypes.clear(); bigramTypes = 0
+        followTypes.clear(); precedeTypes.clear(); bigramTypes = 0; sortedKeys.clear(); followers.clear()
         changeCount++
     }
 
@@ -302,6 +309,8 @@ class PersonalMemory(
             val undone = corrections[keyOf(typed) + SEP + key]?.at(nowSeconds, rejectHalfLifeSeconds) ?: 0.0
             if (undone > 0) m *= p.undoneBase.pow(undone)
         }
+        // a word that would replace what was typed gets a smaller boost, so autocorrect is not pushed too hard
+        if (typed.isNotEmpty() && m > p.maxCorrectionBoost && keyOf(typed) != key) m = p.maxCorrectionBoost
         return m.coerceIn(0.0, p.maxMultiplier)
     }
 
@@ -310,40 +319,74 @@ class PersonalMemory(
      * The strength mixes how often and how recently the word was used and how well it fits after prev1/prev2.
      */
     @Synchronized
-    fun completions(prefix: String, prev1: String?, prev2: String?, group: AppGroup, nowSeconds: Long, limit: Int): List<Ranked> {
+    fun completions(prefix: String, prev1: String?, prev2: String?, group: AppGroup, nowSeconds: Long, limit: Int,
+                    prev3: String? = null): List<Ranked> {
         if (prefix.isEmpty()) return emptyList()
         val p = keyOf(prefix)
         val out = ArrayList<Ranked>()
-        for ((key, e) in words) {
-            if (e.blocked || e.total < minUsesToSuggest || !key.startsWith(p)) continue
-            out += Ranked(e.display, score(key, e, prev1, prev2, group, nowSeconds))
+        for (key in sortedKeys.subSet(p, true, p + '\uffff', false)) {
+            val e = words[key] ?: continue
+            if (e.blocked || e.total < minUsesToSuggest) continue
+            out += Ranked(e.display, score(key, e, prev1, prev2, group, nowSeconds, prev3))
         }
         return out.sortedByDescending { it.strength }.take(limit)
     }
 
     /** What the user usually types next after prev1 (and prev2), best first. */
     @Synchronized
-    fun nextWords(prev1: String?, prev2: String?, group: AppGroup, nowSeconds: Long, limit: Int): List<Ranked> {
+    fun nextWords(prev1: String?, prev2: String?, group: AppGroup, nowSeconds: Long, limit: Int, prev3: String? = null): List<Ranked> {
         val p1 = prev1?.let { cleanWord(it) }?.let { keyOf(it) } ?: return emptyList()
-        val prefix = p1 + SEP
         val out = HashMap<String, Double>()
-        for ((k, s) in sequences) {
-            if (!k.startsWith(prefix)) continue
-            val rest = k.substring(prefix.length)
-            if (rest.contains(SEP)) continue
+        for (rest in followers[p1] ?: return emptyList()) {
+            val s = sequences[p1 + SEP + rest] ?: continue
             val e = words[rest] ?: continue
             if (e.blocked || s.at(nowSeconds, halfLifeSeconds) < 0.9) continue // seen at least about once recently
-            out[rest] = score(rest, e, prev1, prev2, group, nowSeconds)
+            out[rest] = score(rest, e, prev1, prev2, group, nowSeconds, prev3)
         }
         return out.entries.sortedByDescending { it.value }.take(limit).map { Ranked(words[it.key]!!.display, it.value) }
     }
 
-    private fun score(key: String, e: WordEntry, prev1: String?, prev2: String?, group: AppGroup, nowSeconds: Long): Double {
+    /**
+     * A two-word phrase the user very often types after prev1 (e.g. "visit at" -> "Ayapakkam tomorrow"), or null.
+     * Both steps must be strong habits: each seen at least about 3 times recently and chosen more than half the time.
+     */
+    @Synchronized
+    fun phraseAfter(prev1: String?, prev2: String?, group: AppGroup, nowSeconds: Long): String? {
+        val p1 = prev1?.let { cleanWord(it) }?.let { keyOf(it) } ?: return null
+        fun strongNext(ctx: String, ctxKey: String): String? {
+            val total = followTotals[ctxKey]?.at(nowSeconds, halfLifeSeconds) ?: return null
+            if (total < 3.0) return null
+            var best: String? = null; var bestC = 0.0
+            for (w in followers[ctx] ?: return null) {
+                val c = sequences[ctxKey + SEP + w]?.at(nowSeconds, halfLifeSeconds) ?: continue
+                if (c > bestC) { bestC = c; best = w }
+            }
+            val e = best?.let { words[it] } ?: return null
+            return if (!e.blocked && bestC >= 3.0 && bestC / total > 0.5) best else null
+        }
+        val w1 = strongNext(p1, p1) ?: return null
+        // second word: after "p1 w1" (3-word sequence), counted through followTotals of that context
+        val ctx2 = p1 + SEP + w1
+        val total2 = followTotals[ctx2]?.at(nowSeconds, halfLifeSeconds) ?: return null
+        if (total2 < 3.0) return null
+        var w2: String? = null; var c2 = 0.0
+        for (w in followers[w1] ?: return null) {
+            val c = sequences[ctx2 + SEP + w]?.at(nowSeconds, halfLifeSeconds) ?: continue
+            if (c > c2) { c2 = c; w2 = w }
+        }
+        val e2 = w2?.let { words[it] } ?: return null
+        if (e2.blocked || c2 < 3.0 || c2 / total2 <= 0.5) return null
+        return words[w1]!!.display + " " + e2.display
+    }
+
+    /** Strength of a learned word for the memory's own suggestions; uses the same tuned weights as [multiplier]. */
+    private fun score(key: String, e: WordEntry, prev1: String?, prev2: String?, group: AppGroup, nowSeconds: Long, prev3: String? = null): Double {
+        val p = params
         val uses = e.uses.at(nowSeconds, halfLifeSeconds)
-        val ctx = contextProbability(key, prev1, prev2, nowSeconds)
+        val ctx = contextProbability(key, prev1, prev2, nowSeconds, prev3)
         val groupShare = if (e.total > 0) e.perGroup[group.ordinal].toDouble() / e.total else 0.0
-        val s = (0.25 * log2(1 + uses) + 1.5 * ctx + 0.2 * groupShare + 0.1 * log2(1 + e.picks.at(nowSeconds, halfLifeSeconds)))
-        return s * 0.5.pow(e.rejects.at(nowSeconds, rejectHalfLifeSeconds))
+        val s = (p.wUses * log2(1 + uses) + p.wContext * ctx + p.wGroup * groupShare * min(1.0, uses / 5.0) + p.wPicks * log2(1 + e.picks.at(nowSeconds, halfLifeSeconds)))
+        return s * p.rejectBase.pow(e.rejects.at(nowSeconds, rejectHalfLifeSeconds))
     }
 
     /**
@@ -368,7 +411,8 @@ class PersonalMemory(
             val c = sequences[ctx + SEP + key]?.at(nowSeconds, halfLifeSeconds) ?: 0.0
             val types = followTypes[ctx] ?: 0
             val discount = min(DISCOUNT, total) // never discount more than was seen
-            prob = max(c - discount, 0.0) / total + discount * types / total * prob
+            // back-off weight capped at 1: type counts and faded totals can disagree for old contexts
+            prob = max(c - discount, 0.0) / total + min(1.0, discount * types / total) * prob
         }
         return prob.coerceIn(0.0, 1.0)
     }
@@ -380,6 +424,7 @@ class PersonalMemory(
         followTypes[ctx] = (followTypes[ctx] ?: 0) + 1
         if (ctx.indexOf(SEP) < 0) { // a 2-word sequence: one more distinct word before this word
             val w = seqKey.substringAfterLast(SEP)
+            followers.getOrPut(ctx) { HashSet() }.add(w)
             precedeTypes[w] = (precedeTypes[w] ?: 0) + 1
             bigramTypes++
         }
@@ -390,6 +435,7 @@ class PersonalMemory(
         followTypes[ctx] = ((followTypes[ctx] ?: 1) - 1).also { if (it <= 0) followTypes.remove(ctx) }
         if (ctx.indexOf(SEP) < 0) {
             val w = seqKey.substringAfterLast(SEP)
+            followers[ctx]?.let { f -> f.remove(w); if (f.isEmpty()) followers.remove(ctx) }
             val n = (precedeTypes[w] ?: 1) - 1
             if (n <= 0) precedeTypes.remove(w) else precedeTypes[w] = n
             bigramTypes = max(0, bigramTypes - 1)
@@ -397,7 +443,7 @@ class PersonalMemory(
     }
 
     private fun rebuildTypeCounts() {
-        followTypes.clear(); precedeTypes.clear(); bigramTypes = 0
+        followTypes.clear(); precedeTypes.clear(); bigramTypes = 0; followers.clear()
         sequences.keys.forEach { typeAdded(it) }
     }
 
@@ -405,19 +451,33 @@ class PersonalMemory(
 
     /** Drop the faintest memories when the store gets big. Blocked words are kept. */
     @Synchronized
+    fun pruneIfNeeded(nowSeconds: Long): Boolean {
+        if (words.size <= maxWords && sequences.size <= maxSequences && nowSeconds - lastFaintSweep < 7 * 24 * 3600) return false
+        prune(nowSeconds); return true
+    }
+    private var lastFaintSweep = 0L
+
+    @Synchronized
     fun prune(nowSeconds: Long) {
+        // sequences that have faded to almost nothing leave the active memory (the journal still has them),
+        // so the Kneser-Ney type counts fade along with the strengths
+        if (nowSeconds - lastFaintSweep >= 7 * 24 * 3600) {
+            lastFaintSweep = nowSeconds
+            val faint = sequences.entries.filter { it.value.at(nowSeconds, halfLifeSeconds) < 0.02 }.map { it.key }
+            faint.forEach { sequences.remove(it); typeRemoved(it) }
+            followTotals.entries.removeAll { it.value.at(nowSeconds, halfLifeSeconds) < 0.02 }
+        }
         if (words.size > maxWords) {
             val drop = words.entries.filter { !it.value.blocked }
                 .sortedBy { it.value.uses.at(nowSeconds, halfLifeSeconds) + it.value.picks.at(nowSeconds, halfLifeSeconds) }
                 .take(words.size - (maxWords * 9 / 10)).map { it.key }
-            drop.forEach { k -> words.remove(k)?.let { e -> archive[k] = ArchivedWord(e.display, e.total, e.uses.lastSeconds) } }
+            drop.forEach { k -> removeWord(k)?.let { e -> archive[k] = ArchivedWord(e.display, e.total, e.uses.lastSeconds) } }
         }
         if (sequences.size > maxSequences) {
             // faint sequences leave the active memory; they stay in the typing journal and can be rebuilt from it
             val drop = sequences.entries.sortedBy { it.value.at(nowSeconds, halfLifeSeconds) }
                 .take(sequences.size - (maxSequences * 9 / 10)).map { it.key }
-            drop.forEach { sequences.remove(it) }
-            rebuildTypeCounts()
+            drop.forEach { sequences.remove(it); typeRemoved(it) }
         }
         corrections.entries.removeAll { it.value.at(nowSeconds, rejectHalfLifeSeconds) < 0.05 }
         changeCount++
@@ -470,7 +530,7 @@ class PersonalMemory(
             e.capitalisedMidSentence = input.readInt(); e.lowerMidSentence = input.readInt()
             val n = input.readInt()
             repeat(n) { i -> val v = input.readInt(); if (i < e.perGroup.size) e.perGroup[i] = v }
-            words[k] = e
+            words[k] = e; sortedKeys.add(k)
         }
         readMap(input, sequences); readMap(input, followTotals); readMap(input, corrections)
         if (version >= 2) repeat(input.readInt()) {

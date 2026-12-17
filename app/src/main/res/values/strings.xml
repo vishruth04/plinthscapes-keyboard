@@ -1345,7 +1345,7 @@ New dictionary:
     <string name="plinthscapes_journal_paused">Pause the typing journal</string>
     <string name="plinthscapes_journal_paused_summary">While paused, nothing new is added to the journal (the keyboard still suggests from what it learned)</string>
     <string name="plinthscapes_nightly_backup">Nightly backup folder</string>
-    <string name="plinthscapes_nightly_backup_off">Off. Pick a folder (for example one Syncthing copies to the mini PC) and a password; a locked copy is saved there every night while charging. Keeps 30 daily and 12 monthly copies.</string>
+    <string name="plinthscapes_nightly_backup_off">⚠ Not set up: everything learned is only on this phone. Pick a folder (for example one Syncthing copies to the mini PC) and a password; a locked copy is saved there every night while charging. Keeps 30 daily and 12 monthly copies.</string>
     <string name="plinthscapes_nightly_backup_on">On. Last copy: %1$s. Tap to run the nightly care now, or long-press settings to change.</string>
     <string name="plinthscapes_nightly_backup_change">Change folder or password</string>
     <string name="plinthscapes_nightly_backup_now">Run now</string>
@@ -1361,4 +1361,9 @@ New dictionary:
     <string name="plinthscapes_journal_size">Typing journal: %1$d months, %2$s on this phone; %3$d archived words</string>
     <string name="plinthscapes_smart_chips">Smart answers after \"=\"</string>
     <string name="plinthscapes_smart_chips_summary">Type = after a sum (1250*12=, 50000*18%=), an amount (159300=), a size (1200 sqft=, 2 grounds=, 12 ft=) or today= / now=, and the answer appears in the suggestion strip</string>
+    <string name="plinthscapes_tanglish">Tanglish words</string>
+    <string name="plinthscapes_tanglish_summary">Suggest common Tanglish words (Tamil in English letters, e.g. romba, seri, varen) and never autocorrect them into English. Your own spelling wins.</string>
+    <string name="plinthscapes_never_learn">Never learn in these apps</string>
+    <string name="plinthscapes_never_learn_summary">Banking and payment apps are already skipped. Add more apps here.</string>
+    <string name="plinthscapes_never_learn_help">One app package name per line, e.g. com.example.app (find it in the app\'s Play Store link after id=). Nothing typed in these apps is learned or recorded.</string>
 </resources>

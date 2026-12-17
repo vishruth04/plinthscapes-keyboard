@@ -99,11 +99,15 @@ object JournalPrivacy {
     )
 
     private val digits = Regex("\\d{4,}")
+    private val handles = Regex("[\\w.+-]+@[\\w.-]+")
 
-    /** Long digit runs (phone, account, card, Aadhaar numbers, OTPs) become "#". */
-    fun mask(text: String): String = digits.replace(text, "#")
+    /** Long digit runs (phone, account, card, Aadhaar numbers, OTPs) become "#"; emails and UPI IDs become "@". */
+    fun mask(text: String): String = digits.replace(handles.replace(text, "@"), "#")
 
-    fun mayRecord(packageName: String?): Boolean = packageName == null || packageName !in neverRecord
+    /** Apps the owner added in settings (one package name per line), on top of [neverRecord]. */
+    @Volatile var extraNeverRecord: Set<String> = emptySet()
+
+    fun mayRecord(packageName: String?): Boolean = packageName == null || (packageName !in neverRecord && packageName !in extraNeverRecord)
 }
 
 /** Rebuilds a memory from journal events (used after a damaged memory file, and by SelfTuner). */

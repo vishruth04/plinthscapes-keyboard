@@ -83,6 +83,7 @@ public class SettingsValues {
     public final boolean mPlinthscapesMemoryEnabled;
     public final boolean mSmartChipsEnabled;
     public final java.util.Map<String, String> mPlinthscapesSnippets;
+    public final boolean mPlinthscapesTanglish;
     public final boolean mUseDoubleSpacePeriod;
     public final boolean mBlockPotentiallyOffensive;
     public final KeyboardActionListener.SwipeAction mSpaceSwipeHorizontal;
@@ -223,6 +224,9 @@ public class SettingsValues {
         mSmartChipsEnabled = prefs.getBoolean(helium314.keyboard.latin.SmartChipSuggestions.PREF_SMART_CHIPS, true);
         mPlinthscapesSnippets = com.plinthscapes.keyboard.chips.SmartChips.INSTANCE.parseSnippets(
                 prefs.getString(helium314.keyboard.latin.SmartChipSuggestions.PREF_SNIPPETS, ""));
+        mPlinthscapesTanglish = prefs.getBoolean("plinthscapes_tanglish", true);
+        com.plinthscapes.keyboard.learning.PlinthscapesLearning.INSTANCE.setNeverLearnApps(
+                prefs.getString(com.plinthscapes.keyboard.learning.PlinthscapesLearning.PREF_NEVER_LEARN_APPS, ""));
         mPlinthscapesMemoryEnabled = mUsePersonalizedDicts && prefs.getBoolean(com.plinthscapes.keyboard.learning.PlinthscapesLearning.PREF_ENABLED, com.plinthscapes.keyboard.learning.PlinthscapesLearning.DEFAULT_ENABLED);
         mUseDoubleSpacePeriod = prefs.getBoolean(Settings.PREF_KEY_USE_DOUBLE_SPACE_PERIOD, Defaults.PREF_KEY_USE_DOUBLE_SPACE_PERIOD)
                 && inputAttributes.mIsGeneralTextInput;

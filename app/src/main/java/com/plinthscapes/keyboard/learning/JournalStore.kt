@@ -26,7 +26,17 @@ import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
 
 class JournalStore(context: Context) {
-    private val dir = File(File(context.filesDir, "plinthscapes"), "journal")
+    private val root = File(context.filesDir, "plinthscapes")
+    private val dir = File(root, "journal")
+    private val random = java.security.SecureRandom()
+
+    /** Seal with the fast data key (chunks written before 0.7 used the Keystore key and are still read). */
+    private fun seal(plain: ByteArray): ByteArray {
+        val iv = ByteArray(12).also { random.nextBytes(it) }
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, MemoryStore.dataKey(root), GCMParameterSpec(128, iv))
+        return iv + cipher.doFinal(plain)
+    }
 
     fun months(): List<String> = (dir.list() ?: emptyArray()).filter { it.endsWith(EXT) }.map { it.removeSuffix(EXT) }.sorted()
 
@@ -38,9 +48,7 @@ class JournalStore(context: Context) {
         events.groupBy { monthOf(it.seconds) }.forEach { (month, list) ->
             val f = File(dir, month + EXT)
             val plain = ByteArrayOutputStream().also { b -> DataOutputStream(GZIPOutputStream(b)).use { JournalCodec.write(list, it) } }.toByteArray()
-            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.ENCRYPT_MODE, MemoryStore.keystoreKey())
-            val sealed = cipher.iv + cipher.doFinal(plain)
+            val sealed = seal(plain)
             FileOutputStream(f, true).use { fo ->
                 val out = DataOutputStream(fo)
                 if (f.length() == 0L) { out.write(MAGIC); out.writeByte(VERSION.toInt()) }
@@ -85,9 +93,7 @@ class JournalStore(context: Context) {
             while (true) {
                 val len = try { input.readInt() } catch (e: EOFException) { break }
                 val chunk = ByteArray(len).also { input.readFully(it) }
-                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-                cipher.init(Cipher.ENCRYPT_MODE, MemoryStore.keystoreKey())
-                val sealed = cipher.iv + cipher.doFinal(chunk)
+                val sealed = seal(chunk)
                 out.writeInt(sealed.size); out.write(sealed)
             }
         }
@@ -107,17 +113,19 @@ class JournalStore(context: Context) {
             try { input.readFully(magic) } catch (e: EOFException) { return out }
             if (!magic.contentEquals(MAGIC)) return out
             input.readByte()
-            val key = MemoryStore.keystoreKey()
+            val key = MemoryStore.dataKey(root)
+            val legacy by lazy { MemoryStore.keystoreKey() }
             while (true) {
                 val len = try { input.readInt() } catch (e: EOFException) { break }
                 if (len < 13 || len > 64 * 1024 * 1024) break
                 val sealed = ByteArray(len)
                 try { input.readFully(sealed) } catch (e: EOFException) { break } // cut short by a crash: stop here
-                try {
+                fun open(k: javax.crypto.SecretKey): ByteArray? = try {
                     val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-                    cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, sealed, 0, 12))
-                    out += cipher.doFinal(sealed, 12, sealed.size - 12)
-                } catch (e: Exception) { /* damaged chunk: skip it, keep the rest */ }
+                    cipher.init(Cipher.DECRYPT_MODE, k, GCMParameterSpec(128, sealed, 0, 12))
+                    cipher.doFinal(sealed, 12, sealed.size - 12)
+                } catch (e: Exception) { null }
+                (open(key) ?: open(legacy))?.let { out += it } // neither: damaged chunk, skip it and keep the rest
             }
         }
         return out

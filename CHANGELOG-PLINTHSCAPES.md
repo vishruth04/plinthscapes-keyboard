@@ -1,5 +1,28 @@
 # Plinthscapes Keyboard changes
 
+## 0.7.0 (17 Dec 2026) - faster, safer, smarter (owner chose "Build 0.6, 0.7 and Tanglish list", 10:47 IST)
+From the deep review (office projects/plinthscapes-keyboard/REVIEW-AND-UPGRADE-PLAN-2026-12-17.md):
+- F1 The full memory is saved at most every 15 min and when the keyboard closes (was every 20 s; a heavy year is ~11 MB).
+  The journal is still saved every 20 s; words journaled after the last memory save are replayed at start (memory.mark.txt).
+- F2 Indexes: next-word look-up 6.5 ms -> 0.05 ms, prefix look-up via a sorted key set (heavy-year test on a laptop).
+- F3 Clean-up runs when the keyboard closes or at night, not while typing (safety net at 1.5x the limits).
+- F4 A word that would replace what was typed gets at most a 2x boost (maxCorrectionBoost, tuned nightly).
+- F5 Kneser-Ney back-off weight capped at 1; faded sequences swept weekly so type counts fade too.
+- F6 The memory's own suggestions use the tuned weights and 4-word context.
+- F7 Next-word predictions are journaled with what was offered (counted only when tapped).
+- F8 Nightly tuning reads only the last 90 days (the forever journal stays on disk).
+- F9 Nightly care also runs from Android's JobScheduler when charging and idle (NightlyJob), not only on keyboard close.
+- F10 Fast random data key (datakey.v1, locked by the Keystore key) for memory (format 2) and journal; old files still read.
+  Settings warn when the nightly backup is not set up.
+- F11 "Never learn in these apps" list in settings (blocks learning and the journal); emails/UPI IDs masked as "@".
+- U1 ReplayBench + test "bench on a backup file" (PSKB_FILE, PSKB_PASSWORD) to measure on real typing before installing.
+- U2 Autocorrect self-tuning from the 2-week undo rate (offset -0.05..+0.15 on the user's own setting).
+- U3 Two-word phrase predictions for strong habits (each step seen 3+ times and chosen over half the time).
+- U4 Tanglish words (Latin letters only): 248 everyday chat words + 4,000 spellings from the Dakshina dataset
+  (Google Research, CC BY-SA 4.0). Typed Tanglish words are never autocorrected into English; one completion offered;
+  the user's own spelling wins (variants like vandhu/vanthu, irukku/iruku grouped). Chat words are swipeable. Switch in settings.
+- versionCode 5. Tests: 230 run (9 new in Version07Test, 1 skipped without a backup file), only HeliBoard's 7 known failures.
+
 ## 0.5.0 (16 Dec 2026) - self-learning phases A and B (owner chose "Build A and B", 23:15 IST)
 - Typing journal (learning/TypingJournal.kt, JournalStore.kt): every committed word with up to 3 words of context,
   typed letters, method (typed/picked/autocorrected/swiped), the top 8 suggestions with their scores, undo and delete

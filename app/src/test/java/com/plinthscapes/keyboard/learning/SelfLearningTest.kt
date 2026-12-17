@@ -66,6 +66,7 @@ class SelfLearningTest {
         val t = now
         repeat(3) { m.learnWord("plinth", null, null, AppGroup.CHAT, false, t) }
         for (i in 0 until 12) m.learnWord("word$i", null, null, AppGroup.CHAT, false, t + day * 200)
+        m.pruneIfNeeded(t + day * 200)
         assertTrue(m.archivedCount > 0)
         assertFalse(m.isKnown("plinth"))
         m.learnWord("plinth", null, null, AppGroup.CHAT, false, t + day * 201)

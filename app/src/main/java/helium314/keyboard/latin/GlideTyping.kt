@@ -51,7 +51,9 @@ object GlideTyping {
                 val seen = HashSet<String>()
                 val top = all.filter { seen.add(it.word.lowercase(locale)) }.take(MAX_WORDS) +
                     // Plinthscapes construction word pack, swipeable from day one
-                    WordPack.all().filter { seen.add(it.lowercase(locale)) }.map { GlideWord(it, 150) }
+                    WordPack.all().filter { seen.add(it.lowercase(locale)) }.map { GlideWord(it, 150) } +
+                    // everyday Tanglish chat words (Latin letters)
+                    com.plinthscapes.keyboard.words.TanglishPack.chatWords().filter { seen.add(it.lowercase(locale)) }.map { GlideWord(it, 120) }
                 wordLists[tag] = top
                 Log.i(TAG, "loaded ${top.size} swipe words for $tag")
             } catch (e: Throwable) {

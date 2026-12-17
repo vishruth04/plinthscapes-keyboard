@@ -10,6 +10,7 @@ import com.plinthscapes.keyboard.learning.PlinthscapesLearning
 import com.plinthscapes.keyboard.learning.JournalCandidate
 import com.plinthscapes.keyboard.learning.JournalEvent
 import com.plinthscapes.keyboard.learning.JournalPrivacy
+import com.plinthscapes.keyboard.words.TanglishPack
 import com.plinthscapes.keyboard.words.WordPack
 import helium314.keyboard.latin.SuggestedWords.SuggestedWordInfo
 import helium314.keyboard.latin.common.ComposedData
@@ -44,6 +45,7 @@ object MemorySuggestions {
     /** Learning also needs the field to allow it (no incognito, no password, no "do not learn" flag from the app). */
     fun canLearn(): Boolean = isActive() && !Settings.getValues().mIncognitoModeEnabled
             && Settings.getValues().mInputAttributes.mIsGeneralTextInput // not email-address, link or password fields
+            && !PlinthscapesLearning.isNeverLearnApp(Settings.getValues().mInputAttributes.mTargetApplicationPackageName)
 
     fun currentGroup(): AppGroup = AppGroup.forPackage(Settings.getValues().mInputAttributes.mTargetApplicationPackageName)
 
@@ -89,8 +91,8 @@ object MemorySuggestions {
         val typed = composedData.mTypedWord
         val (prev1, prev2) = previousWords(ngramContext)
         val prev3 = thirdPreviousWord(ngramContext)
-        if (typed.isNotEmpty() && !composedData.mIsBatchMode) {
-            // the dictionary's own offer before personal re-ranking: what the nightly tuning replays
+        if (!composedData.mIsBatchMode && (typed.isNotEmpty() || prev1 != null)) {
+            // the dictionary's own offer before personal re-ranking (also next-word predictions): what the nightly tuning replays
             lastShown = Shown(typed, results.sortedByDescending { it.mScore }.take(8)
                 .map { JournalCandidate(JournalPrivacy.mask(it.mWord), it.mScore.toDouble()) }, System.currentTimeMillis())
         }
@@ -114,7 +116,7 @@ object MemorySuggestions {
             if (typed.isNotEmpty()) {
                 val base = if (reference > 0) reference else DEFAULT_COMPLETION_SCORE
                 val typedKey = PersonalMemory.keyOf(typed)
-                for (r in memory.completions(typed, prev1, prev2, group, now, 3)) {
+                for (r in memory.completions(typed, prev1, prev2, group, now, 3, prev3)) {
                     val key = PersonalMemory.keyOf(r.word)
                     if (key in present) continue
                     present += key
@@ -127,13 +129,21 @@ object MemorySuggestions {
                 }
             } else if (prev1 != null) {
                 val base = if (reference > 0) reference else DEFAULT_PREDICTION_SCORE
-                for (r in memory.nextWords(prev1, prev2, group, now, 3)) {
+                for (r in memory.nextWords(prev1, prev2, group, now, 3, prev3)) {
                     val key = PersonalMemory.keyOf(r.word)
                     if (key in present) continue
                     present += key
                     val factor = (0.6 + r.strength).coerceIn(0.6, 1.3)
                     out += SuggestedWordInfo(r.word, prevContext, (base * factor).toInt(), SuggestedWordInfo.KIND_PREDICTION,
                         source, SuggestedWordInfo.NOT_AN_INDEX, SuggestedWordInfo.NOT_A_CONFIDENCE)
+                }
+                // a two-word phrase the user very often types here, e.g. "site visit at" -> "Ayapakkam tomorrow"
+                memory.phraseAfter(prev1, prev2, group, now)?.let { phrase ->
+                    if (PersonalMemory.keyOf(phrase) !in present) {
+                        present += PersonalMemory.keyOf(phrase)
+                        out += SuggestedWordInfo(phrase, prevContext, (base * 0.95).toInt(), SuggestedWordInfo.KIND_PREDICTION,
+                            source, SuggestedWordInfo.NOT_AN_INDEX, SuggestedWordInfo.NOT_A_CONFIDENCE)
+                    }
                 }
             }
         }
@@ -164,6 +174,21 @@ object MemorySuggestions {
             results.add(SuggestedWordInfo(w, prevContext, if (exact) base + 1 else (base * 0.9).toInt(), kind, source,
                 SuggestedWordInfo.NOT_AN_INDEX, SuggestedWordInfo.NOT_A_CONFIDENCE))
         }
+        // Tanglish words: a typed Tanglish word is kept as typed (never "corrected" into English),
+        // and one completion is offered below the dictionary's best
+        if (!Settings.getValues().mPlinthscapesTanglish) return
+        if (typedKey !in present && TanglishPack.contains(typedKey)) {
+            present += typedKey
+            results.add(SuggestedWordInfo(typed, prevContext, base + 1, SuggestedWordInfo.KIND_CORRECTION or SuggestedWordInfo.KIND_FLAG_EXACT_MATCH,
+                source, SuggestedWordInfo.NOT_AN_INDEX, SuggestedWordInfo.NOT_A_CONFIDENCE))
+        }
+        for (w in TanglishPack.completions(typed, 1)) {
+            val key = PersonalMemory.keyOf(w)
+            if (key in present) continue
+            present += key
+            results.add(SuggestedWordInfo(w, prevContext, (base * 0.75).toInt(), SuggestedWordInfo.KIND_COMPLETION, source,
+                SuggestedWordInfo.NOT_AN_INDEX, SuggestedWordInfo.NOT_A_CONFIDENCE))
+        }
     }
 
     private fun adjust(score: Int, m: Double): Int {
@@ -188,6 +213,7 @@ object MemorySuggestions {
         val journal = canJournal()
         for (w in words) {
             PlinthscapesLearning.memory.learnWord(w, prev1, prev2, group, startOfSentence, now, prev3)
+            TanglishPack.noteUserWord(w)
             if (journal) recordCommit(w, listOfNotNull(prev1, prev2, prev3), group, startOfSentence, now, words.size == 1)
             prev3 = prev2; prev2 = prev1; prev1 = w; startOfSentence = false
         }
@@ -201,7 +227,8 @@ object MemorySuggestions {
         val key = PersonalMemory.keyOf(word)
         val picked = single && pickedWord != null && PersonalMemory.keyOf(pickedWord!!) == key && millis - pickedMillis < 10_000
         val swipe = lastSwipe?.takeIf { single && !it.used && millis - it.millis < 20_000 }
-        val shown = lastShown?.takeIf { single && millis - it.millis < 20_000 }
+        // a next-word prediction (nothing typed) only counts if it was tapped
+        val shown = lastShown?.takeIf { single && millis - it.millis < 20_000 && (it.typed.isNotEmpty() || picked) }
         pickedWord = null
         val event = when {
             swipe != null -> {

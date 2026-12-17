@@ -145,6 +145,8 @@ class PersonalMemoryTest {
     @Test fun `store stays within its size limits`() {
         val m = PersonalMemory(maxWords = 100, maxSequences = 200)
         for (i in 0 until 500) m.learnWord("word$i" + "x", if (i > 0) "word${i - 1}x" else null, null, AppGroup.OTHER, false, t0 + i)
+        assertTrue(m.wordCount <= 150) // safety net while typing
+        m.pruneIfNeeded(t0 + 500) // the normal clean-up when the keyboard closes
         assertTrue(m.wordCount <= 100)
         assertTrue(m.sequenceCount <= 200)
     }

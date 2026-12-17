@@ -116,6 +116,9 @@ fun TextCorrectionScreen(
             PREF_CLEAR_PLINTHSCAPES_MEMORY else null,
         SmartChipSuggestions.PREF_SMART_CHIPS,
         SmartChipSuggestions.PREF_SNIPPETS,
+        PREF_PLINTHSCAPES_TANGLISH,
+        if (prefs.getBoolean(Settings.PREF_KEY_USE_PERSONALIZED_DICTS, Defaults.PREF_KEY_USE_PERSONALIZED_DICTS))
+            PlinthscapesLearning.PREF_NEVER_LEARN_APPS else null,
         if (prefs.getBoolean(Settings.PREF_KEY_USE_PERSONALIZED_DICTS, Defaults.PREF_KEY_USE_PERSONALIZED_DICTS))
             PlinthscapesLearning.PREF_JOURNAL_PAUSED else null,
         if (prefs.getBoolean(Settings.PREF_KEY_USE_PERSONALIZED_DICTS, Defaults.PREF_KEY_USE_PERSONALIZED_DICTS))
@@ -276,6 +279,15 @@ fun createCorrectionSettings(context: Context) = listOf(
         Preference(name = setting.title, description = setting.description, onClick = { show = true })
         if (show) SnippetsDialog(onDismiss = { show = false })
     },
+    Setting(context, PREF_PLINTHSCAPES_TANGLISH, R.string.plinthscapes_tanglish, R.string.plinthscapes_tanglish_summary) {
+        SwitchPreference(it, true)
+    },
+    Setting(context, PlinthscapesLearning.PREF_NEVER_LEARN_APPS, R.string.plinthscapes_never_learn, R.string.plinthscapes_never_learn_summary) { setting ->
+        var show by rememberSaveable { mutableStateOf(false) }
+        Preference(name = setting.title, description = setting.description, onClick = { show = true })
+        if (show) TextListDialog(PlinthscapesLearning.PREF_NEVER_LEARN_APPS, R.string.plinthscapes_never_learn, R.string.plinthscapes_never_learn_help,
+            onDismiss = { show = false })
+    },
     Setting(context, PlinthscapesLearning.PREF_JOURNAL_PAUSED, R.string.plinthscapes_journal_paused, R.string.plinthscapes_journal_paused_summary) {
         SwitchPreference(it, false)
     },
@@ -393,6 +405,7 @@ private fun PreferencePreview() {
 private const val PREF_CLEAR_PLINTHSCAPES_MEMORY = "plinthscapes_memory_clear"
 private const val PREF_PLINTHSCAPES_MY_TYPING = "plinthscapes_my_typing"
 private const val PREF_PLINTHSCAPES_BACKUP = "plinthscapes_backup"
+private const val PREF_PLINTHSCAPES_TANGLISH = "plinthscapes_tanglish"
 private const val PREF_PLINTHSCAPES_RESTORE = "plinthscapes_restore"
 @Composable
 private fun HowItsDoing() {
@@ -486,6 +499,25 @@ private fun SnippetsDialog(onDismiss: () -> Unit) {
             Column {
                 Text(stringResource(R.string.plinthscapes_snippets_help), style = MaterialTheme.typography.bodySmall)
                 OutlinedTextField(value = text, onValueChange = { text = it }, minLines = 5, maxLines = 12,
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
+            }
+        },
+        confirmButtonText = stringResource(R.string.plinthscapes_save),
+    )
+}
+
+@Composable
+private fun TextListDialog(key: String, titleRes: Int, helpRes: Int, onDismiss: () -> Unit) {
+    val ctx = LocalContext.current
+    var text by remember { mutableStateOf(ctx.prefs().getString(key, "") ?: "") }
+    ThreeButtonAlertDialog(
+        onDismissRequest = onDismiss,
+        onConfirmed = { ctx.prefs().edit { putString(key, text.trim()) } },
+        title = { Text(stringResource(titleRes)) },
+        content = {
+            Column {
+                Text(stringResource(helpRes), style = MaterialTheme.typography.bodySmall)
+                OutlinedTextField(value = text, onValueChange = { text = it }, minLines = 4, maxLines = 12,
                     modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
             }
         },

@@ -103,6 +103,25 @@ object SelfTuner {
         return choose(trials, scores, "swipe")
     }
 
+    /**
+     * Autocorrect boldness from how often the user undid it over the last 2 weeks:
+     * more than 12% undone -> a bit more careful; under 3% (with enough corrections) -> a bit bolder.
+     * Small steps, kept within -0.05..+0.15 of the user's own setting. Returns (new offset, log line).
+     */
+    fun tuneAutocorrect(events: List<JournalEvent>, current: Float, nowSeconds: Long): Pair<Float, String> {
+        val recent = events.filter { it.seconds >= nowSeconds - HOLD_SECONDS }
+        val corrections = recent.count { it.type == JournalEvent.COMMIT && it.method == JournalEvent.METHOD_AUTOCORRECTED }
+        val undone = recent.count { it.type == JournalEvent.UNDO }
+        if (corrections < 40) return current to "autocorrect: still collecting ($corrections corrections in 2 weeks)"
+        val rate = undone.toDouble() / corrections
+        val pct = (rate * 100).toInt()
+        return when {
+            rate > 0.12 -> (current + 0.02f).coerceAtMost(0.15f).let { it to "autocorrect: $pct% undone, now more careful" }
+            rate < 0.03 && corrections >= 100 -> (current - 0.01f).coerceAtLeast(-0.05f).let { it to "autocorrect: $pct% undone, now a little bolder" }
+            else -> current to "autocorrect: $pct% undone, kept as is"
+        }
+    }
+
     /** Last night's change made things worse on the last 7 days of real use: go back. */
     fun shouldRollBack(events: List<JournalEvent>, current: RankingParams, previous: RankingParams, nowSeconds: Long): Boolean {
         val s = evaluateRanking(events, listOf(current, previous), nowSeconds - 7L * 24 * 3600)
@@ -128,7 +147,7 @@ object SelfTuner {
         return RankingParams(
             wUses = j(p.wUses, 0.0, 3.0), wContext = j(p.wContext, 0.0, 10.0), wGroup = j(p.wGroup, 0.0, 3.0),
             wPicks = j(p.wPicks, 0.0, 3.0), rejectBase = j(p.rejectBase, 0.05, 0.95), undoneBase = j(p.undoneBase, 0.01, 0.9),
-            maxMultiplier = j(p.maxMultiplier, 1.5, 12.0),
+            maxMultiplier = j(p.maxMultiplier, 1.5, 12.0), maxCorrectionBoost = j(p.maxCorrectionBoost, 1.0, 4.0),
         )
     }
 }
